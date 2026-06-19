@@ -8,7 +8,7 @@ describe("image command registration", () => {
     expect(commandNames).toContain("image");
   });
 
-  it("has build and generate subcommands", () => {
+  it("has build, generate, customize, and apply subcommands", () => {
     const program = createProgram();
     const imageCmd = program.commands.find((cmd) => cmd.name() === "image");
     expect(imageCmd).toBeDefined();
@@ -16,6 +16,8 @@ describe("image command registration", () => {
     const subcommands = imageCmd!.commands.map((cmd) => cmd.name());
     expect(subcommands).toContain("build");
     expect(subcommands).toContain("generate");
+    expect(subcommands).toContain("customize");
+    expect(subcommands).toContain("apply");
   });
 
   it("build subcommand has expected options", () => {
@@ -54,5 +56,36 @@ describe("image command registration", () => {
     // Should also have shared template options
     expect(optionNames).toContain("--agent");
     expect(optionNames).toContain("--with-python");
+  });
+
+  it("customize subcommand has expected options", () => {
+    const program = createProgram();
+    const imageCmd = program.commands.find((cmd) => cmd.name() === "image");
+    const customizeCmd = imageCmd!.commands.find((cmd) => cmd.name() === "customize");
+    expect(customizeCmd).toBeDefined();
+
+    const optionNames = customizeCmd!.options.map((opt) => opt.long);
+    expect(optionNames).toContain("--base");
+    expect(optionNames).toContain("--output");
+    expect(optionNames).toContain("--global");
+    expect(optionNames).toContain("--agent-user");
+  });
+
+  it("apply subcommand has expected options", () => {
+    const program = createProgram();
+    const imageCmd = program.commands.find((cmd) => cmd.name() === "image");
+    const applyCmd = imageCmd!.commands.find((cmd) => cmd.name() === "apply");
+    expect(applyCmd).toBeDefined();
+
+    const optionNames = applyCmd!.options.map((opt) => opt.long);
+    expect(optionNames).toContain("--file");
+    expect(optionNames).toContain("--base");
+    expect(optionNames).toContain("--name");
+    expect(optionNames).toContain("--tag");
+    expect(optionNames).toContain("--registry");
+    expect(optionNames).toContain("--push");
+    expect(optionNames).toContain("--no-cache");
+    expect(optionNames).toContain("--dry-run");
+    expect(optionNames).toContain("--arch");
   });
 });

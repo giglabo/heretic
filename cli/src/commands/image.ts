@@ -6,9 +6,9 @@
  */
 
 import { Command } from "commander";
-import { mkdtemp, writeFile, chmod, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { access, mkdir, mkdtemp, writeFile, chmod, rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 
 import { getLogger, logRaw } from "../logger";
@@ -20,6 +20,7 @@ import {
   DEFAULT_BASE_IMAGE,
   defaultImageBuildConfig,
   generateDockerfile,
+  generateCustomDockerfile,
   generateEntrypoint,
   SIDECAR_EXEC_STUB,
   SSH_EXEC_SCRIPT,
@@ -400,6 +401,159 @@ async function runImageGenerate(options: Record<string, unknown>): Promise<void>
 }
 
 // ---------------------------------------------------------------------------
+// Command: image customize
+// ---------------------------------------------------------------------------
+
+async function runImageCustomize(options: Record<string, unknown>): Promise<void> {
+  const logger = getLogger();
+
+  const baseImage = (options.base as string) ?? "heretic-agent:latest";
+  const agentUser = (options.agentUser as string) ?? "agent";
+  const isGlobal = !!options.global;
+
+  let outputPath: string;
+  if (options.output) {
+    outputPath = resolve(options.output as string);
+  } else if (isGlobal) {
+    outputPath = join(homedir(), ".heretic", "Dockerfile.custom");
+  } else {
+    outputPath = resolve(".heretic", "Dockerfile.custom");
+  }
+
+  const content = generateCustomDockerfile(baseImage, agentUser);
+
+  await mkdir(dirname(outputPath), { recursive: true });
+  await writeFile(outputPath, content);
+
+  logger.info(`Created ${outputPath}`);
+  logRaw("");
+  logRaw("Next steps:");
+  logRaw(`  1. Edit ${outputPath} to add your customizations`);
+  logRaw("  2. Build with: heretic-cli image apply");
+  logRaw("");
+}
+
+// ---------------------------------------------------------------------------
+// Command: image apply
+// ---------------------------------------------------------------------------
+
+/**
+ * Search for a custom Dockerfile in the standard locations.
+ * Returns the resolved path, or null if not found.
+ */
+export async function findCustomDockerfile(explicitPath?: string): Promise<string | null> {
+  if (explicitPath) {
+    const resolved = resolve(explicitPath);
+    try {
+      await access(resolved);
+      return resolved;
+    } catch {
+      return null;
+    }
+  }
+
+  // Project-level
+  const projectPath = resolve(".heretic", "Dockerfile.custom");
+  try {
+    await access(projectPath);
+    return projectPath;
+  } catch {
+    // fall through
+  }
+
+  // Global fallback
+  const globalPath = join(homedir(), ".heretic", "Dockerfile.custom");
+  try {
+    await access(globalPath);
+    return globalPath;
+  } catch {
+    return null;
+  }
+}
+
+async function runImageApply(options: Record<string, unknown>): Promise<void> {
+  const logger = getLogger();
+
+  const dockerfilePath = await findCustomDockerfile(options.file as string | undefined);
+  if (!dockerfilePath) {
+    if (options.file) {
+      logger.error(`Custom Dockerfile not found: ${options.file}`);
+    } else {
+      logger.error("No custom Dockerfile found.");
+      logRaw("");
+      logRaw("Create one with:");
+      logRaw("  heretic-cli image customize");
+      logRaw("");
+      logRaw("Or specify a path:");
+      logRaw("  heretic-cli image apply --file ./my.Dockerfile");
+    }
+    process.exit(1);
+  }
+
+  const imageName = (options.name as string) ?? "heretic-agent-custom";
+  const imageTag = (options.tag as string) ?? "latest";
+  const registry = options.registry as string | undefined;
+  const tag = `${imageName}:${imageTag}`;
+  const fullName = registry ? `${registry}/${tag}` : tag;
+
+  if (options.dryRun) {
+    logRaw(`Resolved Dockerfile: ${dockerfilePath}`);
+    return;
+  }
+
+  // Pre-flight: check Docker
+  const dockerOk = await isDockerAvailable();
+  if (!dockerOk) {
+    logger.error(
+      "Docker is not available. Install Docker or use --dry-run to check the resolved path."
+    );
+    process.exit(1);
+  }
+
+  const buildContext = dirname(dockerfilePath);
+  const buildArgs: string[] = ["--tag", fullName, "-f", dockerfilePath];
+
+  if (options.base) {
+    buildArgs.push("--build-arg", `BASE_IMAGE=${options.base as string}`);
+  }
+
+  if (options.cache === false) {
+    buildArgs.push("--no-cache");
+  }
+
+  const arch = options.arch as string | undefined;
+  const platforms = arch ? getPlatforms(arch) : "";
+
+  logRaw(`\n=== Building Custom Image ===\n`);
+  logRaw(`  Dockerfile:  ${dockerfilePath}`);
+  logRaw(`  Context:     ${buildContext}`);
+  logRaw(`  Image:       ${fullName}`);
+  if (platforms) logRaw(`  Platforms:   ${platforms}`);
+  logRaw("");
+
+  if (platforms) {
+    const usesPush = !!options.push;
+    const mode = usesPush ? "--push" : "--load";
+    logRaw(`Mode: buildx (${usesPush ? "push" : "local"})`);
+    await runCommand(
+      "docker",
+      ["buildx", "build", ...buildArgs, "--platform", platforms, mode, "."],
+      buildContext
+    );
+  } else {
+    logRaw("Mode: standard build (current platform)");
+    await runCommand("docker", ["build", ...buildArgs, "."], buildContext);
+
+    if (options.push && registry) {
+      logRaw("Pushing image...");
+      await runCommand("docker", ["push", fullName]);
+    }
+  }
+
+  logRaw(`\nBuild complete: ${fullName}\n`);
+}
+
+// ---------------------------------------------------------------------------
 // Shared Commander options (reused by build and generate)
 // ---------------------------------------------------------------------------
 
@@ -407,7 +561,7 @@ function addSharedOptions(cmd: Command): Command {
   return cmd
     .option(
       "--agent <type>",
-      "Agent type: claude, copilot, opencode, gemini, all (repeatable)",
+      "Agent type: claude, copilot, opencode, gemini, kilocode, all (repeatable)",
       (val: string, prev: string[]) => [...prev, val],
       [] as string[]
     )
@@ -420,7 +574,7 @@ function addSharedOptions(cmd: Command): Command {
     .option("--with-go", "Include Go compiler and toolchain")
     .option("--go-version <ver>", "Go version (default: 1.23.4)")
     .option("--with-java", "Include Java (Eclipse Temurin), Maven, Gradle")
-    .option("--java-version <ver>", "Java version: 11, 17, 21 (default: 21)")
+    .option("--java-version <ver>", "Java version: 11, 17, 21, 25 (default: 21)")
     .option("--with-rust", "Include Rust, Cargo")
     .option("--rust-version <ver>", "Rust version: stable, nightly, beta (default: stable)")
     .option("--with-docker", "Include Docker CLI (for DinD/DooD)")
@@ -472,6 +626,39 @@ export function createImageCommand(): Command {
       await runImageGenerate(options);
     });
   image.addCommand(generateCmd);
+
+  // --- customize subcommand ---
+  const customizeCmd = new Command("customize");
+  customizeCmd.description(
+    "Generate a custom extension Dockerfile for layering on a base heretic agent image"
+  );
+  customizeCmd
+    .option("--base <image>", "Base image (default: heretic-agent:latest)")
+    .option("--output <path>", "Output path (default: .heretic/Dockerfile.custom)")
+    .option("--global", "Write to ~/.heretic/Dockerfile.custom instead")
+    .option("--agent-user <user>", "Agent username for USER directive (default: agent)")
+    .action(async (options) => {
+      await runImageCustomize(options);
+    });
+  image.addCommand(customizeCmd);
+
+  // --- apply subcommand ---
+  const applyCmd = new Command("apply");
+  applyCmd.description("Build an image from a custom extension Dockerfile");
+  applyCmd
+    .option("--file <path>", "Path to custom Dockerfile (auto-detected if omitted)")
+    .option("--base <image>", "Override BASE_IMAGE build arg")
+    .option("-n, --name <name>", "Output image name (default: heretic-agent-custom)")
+    .option("-t, --tag <tag>", "Image tag (default: latest)")
+    .option("-r, --registry <reg>", "Registry prefix")
+    .option("-p, --push", "Push after build")
+    .option("--no-cache", "Build without Docker cache")
+    .option("--dry-run", "Print resolved Dockerfile path and exit")
+    .option("-a, --arch <arch>", "Architecture: amd64, arm64, or both")
+    .action(async (options) => {
+      await runImageApply(options);
+    });
+  image.addCommand(applyCmd);
 
   return image;
 }

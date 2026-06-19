@@ -14,7 +14,7 @@ import type {
   McpServer,
   GitConfig,
 } from "../types/agent-profile";
-import { providerFromAgentType } from "../types/agent-profile";
+import { providerFromAgentType, agentTypeFromProvider } from "../types/agent-profile";
 import { getLogger } from "../logger";
 
 const logger = getLogger();
@@ -130,7 +130,8 @@ export function resolveConfig(options: ResolveOptions): ResolvedAgentConfig {
     sessionName: options.sessionName || "default",
     image: interpolated.image?.trim() || "",
     runner: interpolated.runner || "docker",
-    agentType: interpolated.agent_type || "claude",
+    agentType:
+      interpolated.agent_type || agentTypeFromProvider(interpolated.provider || "anthropic"),
     provider: interpolated.provider || providerFromAgentType(interpolated.agent_type || "claude"),
     volumes: interpolated.volumes || [],
     env: interpolated.env || {},
@@ -147,6 +148,9 @@ export function resolveConfig(options: ResolveOptions): ResolvedAgentConfig {
     dind: interpolated.dind ?? false,
     secrets: resolvedSecrets,
     claudeSettings: interpolated.claude_settings,
+    opencodeSettings: interpolated.opencode_settings,
+    kilocodeMcpSettings: interpolated.kilocode_mcp_settings,
+    mnemoria: interpolated.mnemoria,
   };
 
   // 8. Validate the final result
@@ -300,6 +304,21 @@ function mergeConfigs<T extends Partial<AgentProfile>>(
     result.claude_settings = override.claude_settings;
   }
 
+  // Replace: opencode_settings
+  if (override.opencode_settings !== undefined) {
+    result.opencode_settings = override.opencode_settings;
+  }
+
+  // Replace: kilocode_mcp_settings
+  if (override.kilocode_mcp_settings !== undefined) {
+    result.kilocode_mcp_settings = override.kilocode_mcp_settings;
+  }
+
+  // Shallow-merge: mnemoria
+  if (override.mnemoria !== undefined) {
+    result.mnemoria = { ...(base.mnemoria || {}), ...override.mnemoria };
+  }
+
   return result as T;
 }
 
@@ -362,7 +381,7 @@ export function validateResolvedConfig(config: ResolvedAgentConfig): string[] {
   }
 
   // Agent type must be valid
-  const validAgentTypes: AgentType[] = ["claude", "aider", "copilot-cli", "generic"];
+  const validAgentTypes: AgentType[] = ["claude", "copilot-cli", "kilocode-cli", "generic"];
   if (!validAgentTypes.includes(config.agentType)) {
     errors.push(
       `Invalid agent type: ${config.agentType} (must be one of: ${validAgentTypes.join(", ")})`
@@ -403,8 +422,14 @@ export function validateResolvedConfig(config: ResolvedAgentConfig): string[] {
       if (!server.name || server.name.trim() === "") {
         errors.push(`mcp[${index}].name must be non-empty`);
       }
-      if (!server.command || server.command.trim() === "") {
-        errors.push(`mcp[${index}].command must be non-empty`);
+      if (server.type === "http") {
+        if (!server.url || server.url.trim() === "") {
+          errors.push(`mcp[${index}].url must be non-empty for http transport`);
+        }
+      } else {
+        if (!server.command || server.command.trim() === "") {
+          errors.push(`mcp[${index}].command must be non-empty`);
+        }
       }
     });
   }

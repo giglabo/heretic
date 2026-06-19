@@ -9,7 +9,9 @@ import { promptList } from "../utils/prompt";
  * Detect the provider type of a profile
  * Uses the provider field if set, otherwise falls back to env var detection
  */
-function getProfileProvider(profileName: string): "anthropic" | "thirdparty" | "copilot" {
+function getProfileProvider(
+  profileName: string
+): "anthropic" | "thirdparty" | "copilot" | "kilocode" {
   try {
     const profile = loadProfile(profileName);
     if (profile.provider) {
@@ -46,6 +48,21 @@ function generateClaudeSettingsTemplate(_provider: "anthropic" | "thirdparty" | 
         "WebSearch",
         "mcp__*",
       ],
+    },
+    null,
+    2
+  );
+}
+
+/**
+ * Generate local opencode-settings.json template for kilocode agents.
+ * Sets "permission": "allow" for yolo/auto-approve mode.
+ */
+function generateOpencodeSettingsTemplate(): string {
+  return JSON.stringify(
+    {
+      $schema: "https://opencode.ai/config.json",
+      permission: "allow",
     },
     null,
     2
@@ -295,17 +312,35 @@ export async function runLocalInit(
     logger.info(`Created ${tempDir}`);
   }
 
-  // Create claude-settings.json if it doesn't exist (or --force)
-  // This file is auto-detected and merged with global settings at runtime
-  const claudeSettingsPath = join(hereticCliDir, "claude-settings.json");
-  if (!existsSync(claudeSettingsPath) || options.force) {
-    const provider = getProfileProvider(selectedProfile);
-    const template = generateClaudeSettingsTemplate(provider);
-    const providerLabel =
-      provider === "thirdparty" ? "Third-Party" : provider === "copilot" ? "Copilot" : "Anthropic";
-    writeFileSync(claudeSettingsPath, template + "\n", "utf-8");
-    logger.info(`Created ${claudeSettingsPath} (${providerLabel} template)`);
-    logger.info("  This file is auto-merged with global settings at runtime");
+  // Detect provider for settings generation
+  const provider = getProfileProvider(selectedProfile);
+
+  // Create claude-settings.json if it doesn't exist (or --force) — not applicable for kilocode
+  if (provider !== "kilocode") {
+    const claudeSettingsPath = join(hereticCliDir, "claude-settings.json");
+    if (!existsSync(claudeSettingsPath) || options.force) {
+      const template = generateClaudeSettingsTemplate(provider);
+      const providerLabel =
+        provider === "thirdparty"
+          ? "Third-Party"
+          : provider === "copilot"
+            ? "Copilot"
+            : "Anthropic";
+      writeFileSync(claudeSettingsPath, template + "\n", "utf-8");
+      logger.info(`Created ${claudeSettingsPath} (${providerLabel} template)`);
+      logger.info("  This file is auto-merged with global settings at runtime");
+    }
+  }
+
+  // Create opencode-settings.json for kilocode agents
+  if (provider === "kilocode") {
+    const opencodeSettingsPath = join(hereticCliDir, "opencode-settings.json");
+    if (!existsSync(opencodeSettingsPath) || options.force) {
+      const template = generateOpencodeSettingsTemplate();
+      writeFileSync(opencodeSettingsPath, template + "\n", "utf-8");
+      logger.info(`Created ${opencodeSettingsPath} (Kilocode template)`);
+      logger.info("  This file is auto-merged with global opencode settings at runtime");
+    }
   }
 
   // Generate and write per-profile config

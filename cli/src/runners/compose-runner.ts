@@ -6,7 +6,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { writeFileSync, readFileSync, unlinkSync, existsSync } from "node:fs";
+import { writeFileSync, readFileSync, unlinkSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import type { ResolvedAgentConfig } from "../types/agent-profile";
@@ -27,6 +27,7 @@ export class ComposeRunner implements Runner {
   private containerId?: string;
   private composeFile?: string;
   private mcpFilePath?: string;
+  private kilocodeMcpFilePath?: string;
   private projectName: string;
 
   constructor(private config: ResolvedAgentConfig) {
@@ -340,14 +341,49 @@ export class ComposeRunner implements Runner {
       this.prepareClaudeSettings(config.claudeSettings);
     }
 
+    // Kilo Code config dir (~/.config/kilo/): opencode settings + global MCP settings
+    if (config.opencodeSettings || config.kilocodeMcpSettings) {
+      const sessionDir2 = ensureSessionDir(config.projectDir, config.sessionName);
+      const kiloConfigDir = join(sessionDir2, "kilo-config");
+      mkdirSync(kiloConfigDir, { recursive: true });
+
+      // OpenCode settings → opencode.json
+      if (config.opencodeSettings) {
+        const opPath = this.prepareOpencodeSettings(config.opencodeSettings);
+        if (opPath) {
+          const kiloOpPath = join(kiloConfigDir, "opencode.json");
+          if (!existsSync(kiloOpPath)) {
+            writeFileSync(kiloOpPath, readFileSync(opPath, "utf-8"));
+          }
+        }
+      }
+
+      // Kilocode global MCP settings → mcp_settings.json
+      if (config.kilocodeMcpSettings) {
+        const mcpPath = this.prepareKilocodeMcpSettings(config.kilocodeMcpSettings);
+        if (mcpPath) {
+          const kiloMcpPath = join(kiloConfigDir, "mcp_settings.json");
+          if (!existsSync(kiloMcpPath)) {
+            writeFileSync(kiloMcpPath, readFileSync(mcpPath, "utf-8"));
+          }
+          this.kilocodeMcpFilePath = mcpPath;
+        }
+      }
+
+      volumes.push(`${kiloConfigDir}:/home/agent/.config/kilo`);
+    }
+
     // Mount session dir as agent home config directory (use agentType, not provider)
     const sessionDir = ensureSessionDir(config.projectDir, config.sessionName);
     if (config.agentType === "copilot-cli") {
       volumes.push(`${sessionDir}:/home/agent/.copilot`);
       volumes.push(`${sessionDir}:/root/.copilot`);
       logger.debug({ sessionDir }, "Mounting session dir as ~/.copilot");
+    } else if (config.agentType === "kilocode-cli") {
+      // Kilo Code does not use ~/.claude; its config lives in ~/.config/kilo/ (mounted above)
+      logger.debug({ sessionDir }, "Kilocode agent: skipping ~/.claude mount");
     } else {
-      // claude, aider, generic all use ~/.claude
+      // claude, generic all use ~/.claude
       volumes.push(`${sessionDir}:/home/agent/.claude`);
       volumes.push(`${sessionDir}:/root/.claude`);
       logger.debug({ sessionDir }, "Mounting session dir as ~/.claude");
@@ -362,6 +398,22 @@ export class ComposeRunner implements Runner {
       volumes.push(`${claudeJsonPath}:/root/.claude.json`);
     }
 
+    // Kilocode → mount kilo data dir with auth.json (directory mount so agent can create log/ etc.)
+    if (config.provider === "kilocode" && environment["KILOCODE_API_KEY"]) {
+      const kiloSessionDir = ensureSessionDir(config.projectDir, config.sessionName);
+      const kiloDataDir = join(kiloSessionDir, "kilo-data");
+      mkdirSync(kiloDataDir, { recursive: true });
+      const authJsonPath = join(kiloDataDir, "auth.json");
+      if (!existsSync(authJsonPath)) {
+        writeFileSync(
+          authJsonPath,
+          JSON.stringify({ kilo: { type: "api", key: environment["KILOCODE_API_KEY"] } }, null, 2)
+        );
+        logger.debug("Created kilo auth.json for Kilocode agent");
+      }
+      volumes.push(`${kiloDataDir}:/home/agent/.local/share/kilo`);
+    }
+
     // Filter out env vars with empty values to avoid overriding container defaults
     // Intentionally empty values (e.g. ANTHROPIC_AUTH_TOKEN="" for OAuth mode) are preserved
     const intentionallyEmpty = new Set(
@@ -373,6 +425,12 @@ export class ComposeRunner implements Runner {
       if (value === "" && !intentionallyEmpty.has(key)) {
         delete environment[key];
       }
+    }
+
+    // Inject host UID/GID on Linux for entrypoint-based permission remapping
+    if (process.platform === "linux") {
+      environment["HERETIC_HOST_UID"] = String(process.getuid!());
+      environment["HERETIC_HOST_GID"] = String(process.getgid!());
     }
 
     // Extract extra options
@@ -532,10 +590,10 @@ export class ComposeRunner implements Runner {
   }
 
   /**
-   * Merge two claude settings objects
+   * Merge two JSON settings objects (used for Claude settings, OpenCode settings, etc.)
    * Arrays are unioned, objects are shallow merged (local wins)
    */
-  private mergeClaudeSettings(
+  private mergeJsonSettings(
     global: Record<string, unknown>,
     local: Record<string, unknown>
   ): Record<string, unknown> {
@@ -593,7 +651,7 @@ export class ComposeRunner implements Runner {
       if (hasLocalSettings) {
         const localContent = readFileSync(localPath, "utf-8");
         const localSettings = JSON.parse(localContent) as Record<string, unknown>;
-        settings = this.mergeClaudeSettings(settings, localSettings);
+        settings = this.mergeJsonSettings(settings, localSettings);
         logger.debug(
           { globalPath: expandedGlobalPath, localPath },
           "Merged global + local Claude settings"
@@ -603,6 +661,14 @@ export class ComposeRunner implements Runner {
           { globalPath: expandedGlobalPath },
           "Using global Claude settings (no local override)"
         );
+      }
+
+      // Inject MCP server keys when MCPs are configured
+      if (this.config.mcp && this.config.mcp.length > 0) {
+        const mcpKeys = this.config.mcp.map((s) => s.name);
+        settings["enableAllProjectMcpServers"] = true;
+        settings["enabledMcpjsonServers"] = mcpKeys;
+        logger.debug({ mcpKeys }, "Injected MCP server keys into Claude settings");
       }
 
       writeFileSync(tempPath, JSON.stringify(settings, null, 2));
@@ -639,6 +705,128 @@ export class ComposeRunner implements Runner {
     if (this.mcpFilePath) {
       cleanupMcpFile(this.mcpFilePath);
       this.mcpFilePath = undefined;
+    }
+    if (this.kilocodeMcpFilePath) {
+      cleanupMcpFile(this.kilocodeMcpFilePath);
+      this.kilocodeMcpFilePath = undefined;
+    }
+  }
+
+  /**
+   * Prepare OpenCode settings file by merging global + local settings.
+   * Auto-detects local settings at .heretic/cli/opencode-settings.json.
+   * Returns the temp file path or undefined if global doesn't exist.
+   */
+  private prepareOpencodeSettings(globalPath: string): string | undefined {
+    const expandedGlobalPath = globalPath.startsWith("~")
+      ? globalPath.replace("~", homedir())
+      : globalPath;
+
+    if (!existsSync(expandedGlobalPath)) {
+      logger.warn(
+        { globalPath: expandedGlobalPath },
+        "OpenCode settings file not found, skipping mount"
+      );
+      return undefined;
+    }
+
+    const localPath = join(this.config.projectDir, ".heretic", "cli", "opencode-settings.json");
+    const hasLocalSettings = existsSync(localPath);
+
+    const sessionDir = ensureSessionDir(this.config.projectDir, this.config.sessionName);
+    const tempPath = join(sessionDir, "opencode.json");
+
+    if (existsSync(tempPath)) {
+      logger.debug({ tempPath }, "Session opencode settings already exist, preserving");
+      return tempPath;
+    }
+
+    try {
+      const globalContent = readFileSync(expandedGlobalPath, "utf-8");
+      let settings = JSON.parse(globalContent) as Record<string, unknown>;
+
+      if (hasLocalSettings) {
+        const localContent = readFileSync(localPath, "utf-8");
+        const localSettings = JSON.parse(localContent) as Record<string, unknown>;
+        settings = this.mergeJsonSettings(settings, localSettings);
+        logger.debug(
+          { globalPath: expandedGlobalPath, localPath },
+          "Merged global + local OpenCode settings"
+        );
+      } else {
+        logger.debug(
+          { globalPath: expandedGlobalPath },
+          "Using global OpenCode settings (no local override)"
+        );
+      }
+
+      writeFileSync(tempPath, JSON.stringify(settings, null, 2));
+      return tempPath;
+    } catch (error) {
+      logger.error(
+        { error, globalPath: expandedGlobalPath },
+        "Failed to prepare OpenCode settings"
+      );
+      return undefined;
+    }
+  }
+
+  /**
+   * Prepare Kilocode global MCP settings file by merging global + local settings.
+   * Auto-detects local settings at .heretic/cli/kilocode-mcp.json.
+   * Returns the temp file path or undefined if global doesn't exist.
+   */
+  private prepareKilocodeMcpSettings(globalPath: string): string | undefined {
+    const expandedGlobalPath = globalPath.startsWith("~")
+      ? globalPath.replace("~", homedir())
+      : globalPath;
+
+    if (!existsSync(expandedGlobalPath)) {
+      logger.warn(
+        { globalPath: expandedGlobalPath },
+        "Kilocode MCP settings file not found, skipping mount"
+      );
+      return undefined;
+    }
+
+    const localPath = join(this.config.projectDir, ".heretic", "cli", "kilocode-mcp.json");
+    const hasLocalSettings = existsSync(localPath);
+
+    const sessionDir = ensureSessionDir(this.config.projectDir, this.config.sessionName);
+    const tempPath = join(sessionDir, "kilocode-mcp.json");
+
+    if (existsSync(tempPath)) {
+      logger.debug({ tempPath }, "Session Kilocode MCP settings already exist, preserving");
+      return tempPath;
+    }
+
+    try {
+      const globalContent = readFileSync(expandedGlobalPath, "utf-8");
+      let settings = JSON.parse(globalContent) as Record<string, unknown>;
+
+      if (hasLocalSettings) {
+        const localContent = readFileSync(localPath, "utf-8");
+        const localSettings = JSON.parse(localContent) as Record<string, unknown>;
+        settings = this.mergeJsonSettings(settings, localSettings);
+        logger.debug(
+          { globalPath: expandedGlobalPath, localPath },
+          "Merged global + local Kilocode MCP settings"
+        );
+      } else {
+        logger.debug(
+          { globalPath: expandedGlobalPath },
+          "Using global Kilocode MCP settings (no local override)"
+        );
+      }
+
+      writeFileSync(tempPath, JSON.stringify(settings, null, 2));
+      return tempPath;
+    } catch (error) {
+      logger.error(
+        { error, globalPath: expandedGlobalPath },
+        "Failed to prepare Kilocode MCP settings"
+      );
+      return undefined;
     }
   }
 

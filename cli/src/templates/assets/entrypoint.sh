@@ -6,8 +6,94 @@
 # 1. Interactive mode (default): Starts a shell for local development
 # 2. Workflow mode: Executes agent with prompt when PROMPT_FILE is set
 #
+# On Linux, the entrypoint starts as root and:
+# 1. Remaps the agent user's UID/GID to match the host (if HERETIC_HOST_UID is set)
+# 2. Fixes Docker socket permissions for DinD
+# 3. Drops privileges to the agent user via gosu, re-executing this script
+#
 
 set -e
+
+# =============================================================================
+# Root Preamble — UID/GID remapping + Docker socket fix (Linux only)
+# =============================================================================
+
+if [[ "$(id -u)" == "0" ]] && command -v gosu >/dev/null 2>&1; then
+    AGENT_USER="${AGENT_USER:-agent}"
+
+    # -------------------------------------------------------------------------
+    # fix_permissions: remap agent UID/GID to match the host user
+    # -------------------------------------------------------------------------
+    fix_permissions() {
+        local target_uid="${HERETIC_HOST_UID:-}"
+        local target_gid="${HERETIC_HOST_GID:-}"
+
+        # Skip if not set (non-Linux host) or target is root (Docker Desktop VM)
+        if [[ -z "$target_uid" ]] || [[ "$target_uid" == "0" ]]; then
+            return 0
+        fi
+
+        local current_uid
+        current_uid=$(id -u "$AGENT_USER" 2>/dev/null || echo "")
+        local current_gid
+        current_gid=$(id -g "$AGENT_USER" 2>/dev/null || echo "")
+
+        # Skip if already matching
+        if [[ "$current_uid" == "$target_uid" ]] && [[ "$current_gid" == "$target_gid" ]]; then
+            return 0
+        fi
+
+        # Remap GID first (if different)
+        if [[ -n "$target_gid" ]] && [[ "$current_gid" != "$target_gid" ]]; then
+            groupmod -o -g "$target_gid" "$AGENT_USER" 2>/dev/null || true
+        fi
+
+        # Remap UID
+        if [[ "$current_uid" != "$target_uid" ]]; then
+            usermod -o -u "$target_uid" "$AGENT_USER" 2>/dev/null || true
+        fi
+
+        # Fix home directory ownership
+        chown -R "$target_uid:${target_gid:-$current_gid}" "/home/$AGENT_USER" 2>/dev/null || true
+    }
+
+    # -------------------------------------------------------------------------
+    # fix_docker_socket: ensure agent can access /var/run/docker.sock
+    # -------------------------------------------------------------------------
+    fix_docker_socket() {
+        local sock="/var/run/docker.sock"
+        if [[ ! -S "$sock" ]]; then
+            return 0
+        fi
+
+        local sock_gid
+        sock_gid=$(stat -c '%g' "$sock" 2>/dev/null || echo "")
+        if [[ -z "$sock_gid" ]]; then
+            return 0
+        fi
+
+        # Find or create a group with the socket's GID
+        local sock_group
+        sock_group=$(getent group "$sock_gid" 2>/dev/null | cut -d: -f1 || echo "")
+        if [[ -z "$sock_group" ]]; then
+            sock_group="docker-host"
+            groupadd -g "$sock_gid" "$sock_group" 2>/dev/null || true
+        fi
+
+        # Add agent to the group
+        usermod -aG "$sock_group" "$AGENT_USER" 2>/dev/null || true
+    }
+
+    fix_permissions
+    fix_docker_socket
+
+    # Re-exec this script as the agent user
+    exec gosu "$AGENT_USER" "$0" "$@"
+fi
+
+# =============================================================================
+# Everything below runs as the agent user
+# =============================================================================
 
 # =============================================================================
 # Runtime Tool Wrappers
@@ -113,6 +199,9 @@ if [[ -z "${PROMPT_FILE:-}" ]]; then
         gemini)
             command -v gemini >/dev/null 2>&1 && echo "  - Gemini: installed" || echo "  - Gemini: not found"
             ;;
+        kilocode)
+            command -v kilocode >/dev/null 2>&1 && echo "  - Kilocode: installed" || echo "  - Kilocode: not found"
+            ;;
     esac
     echo ""
     echo "Working directory: $(pwd)"
@@ -188,6 +277,14 @@ case "${AGENT_TYPE:-claude}" in
             echo "Copilot token configured"
         fi
         ;;
+    kilocode)
+        SETTINGS_SOURCE="${HERETIC_DIR:-/workspace/.heretic}/kilocode-settings.json"
+        if [[ -f "$SETTINGS_SOURCE" ]]; then
+            mkdir -p ~/.kilocode
+            cp "$SETTINGS_SOURCE" ~/.kilocode/settings.json
+            echo "Kilocode settings configured"
+        fi
+        ;;
 esac
 
 # Process AGENT_ARGS
@@ -248,6 +345,12 @@ case "${AGENT_TYPE:-claude}" in
         ;;
     gemini)
         AGENT_CMD=(gemini)
+        if [[ ${#PROCESSED_ARGS[@]} -gt 0 ]]; then
+            AGENT_CMD+=("${PROCESSED_ARGS[@]}")
+        fi
+        ;;
+    kilocode)
+        AGENT_CMD=(kilocode)
         if [[ ${#PROCESSED_ARGS[@]} -gt 0 ]]; then
             AGENT_CMD+=("${PROCESSED_ARGS[@]}")
         fi

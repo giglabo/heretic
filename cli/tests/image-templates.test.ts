@@ -1,6 +1,7 @@
 import { describe, it, expect } from "bun:test";
 import {
   generateDockerfile,
+  generateCustomDockerfile,
   agentNpmPackages,
   generateEntrypoint,
   SIDECAR_EXEC_STUB,
@@ -26,6 +27,10 @@ describe("agentNpmPackages", () => {
 
   it("returns gemini packages", () => {
     expect(agentNpmPackages("gemini")).toEqual(["@google/gemini-cli", "mcp-remote"]);
+  });
+
+  it("returns kilocode packages", () => {
+    expect(agentNpmPackages("kilocode")).toEqual(["@kilocode/cli"]);
   });
 });
 
@@ -142,6 +147,40 @@ describe("generateDockerfile", () => {
     expect(df).not.toContain("deb.nodesource.com");
   });
 
+  it("includes gosu in apt-get install", () => {
+    const config = defaultImageBuildConfig();
+    const df = generateDockerfile(config, "claude", false);
+    expect(df).toContain("gosu");
+  });
+
+  it("includes ENTRYPOINT directive", () => {
+    const config = defaultImageBuildConfig();
+    const df = generateDockerfile(config, "claude", false);
+    expect(df).toContain('ENTRYPOINT ["/opt/heretic/entrypoint.sh"]');
+  });
+
+  it("includes ENV AGENT_USER", () => {
+    const config = defaultImageBuildConfig();
+    const df = generateDockerfile(config, "claude", false);
+    expect(df).toContain("ENV AGENT_USER=");
+  });
+
+  it("does not end with USER directive (entrypoint handles privilege drop)", () => {
+    const config = defaultImageBuildConfig();
+    const df = generateDockerfile(config, "claude", false);
+    // Should not have a standalone USER ${AGENT_USER} line
+    // (it should be removed; entrypoint handles user switching)
+    const lines = df.split("\n").map((l: string) => l.trim());
+    const userLines = lines.filter((l: string) => l.startsWith("USER "));
+    expect(userLines).toEqual([]);
+  });
+
+  it("copies entrypoint.sh to /opt/heretic/", () => {
+    const config = defaultImageBuildConfig();
+    const df = generateDockerfile(config, "claude", false);
+    expect(df).toContain("COPY entrypoint.sh /opt/heretic/entrypoint.sh");
+  });
+
   it("creates correct directories per agent type", () => {
     const config = defaultImageBuildConfig();
 
@@ -153,6 +192,9 @@ describe("generateDockerfile", () => {
 
     const geminiDf = generateDockerfile(config, "gemini", false);
     expect(geminiDf).toContain(".gemini");
+
+    const kilocodeDf = generateDockerfile(config, "kilocode", false);
+    expect(kilocodeDf).toContain(".kilocode");
   });
 });
 
@@ -183,12 +225,52 @@ describe("generateEntrypoint", () => {
     expect(ep).toContain("ssh-exec");
   });
 
+  it("contains root preamble with gosu re-exec", () => {
+    const ep = generateEntrypoint();
+    expect(ep).toContain("gosu");
+    expect(ep).toContain("fix_permissions");
+    expect(ep).toContain("fix_docker_socket");
+    expect(ep).toContain("HERETIC_HOST_UID");
+  });
+
   it("handles all agent types in workflow mode", () => {
     const ep = generateEntrypoint();
     expect(ep).toContain("claude)");
     expect(ep).toContain("copilot)");
     expect(ep).toContain("opencode)");
     expect(ep).toContain("gemini)");
+    expect(ep).toContain("kilocode)");
+  });
+});
+
+describe("generateCustomDockerfile", () => {
+  it("returns a string with USER root and USER agent sections", () => {
+    const df = generateCustomDockerfile("heretic-agent:latest", "agent");
+    expect(df).toContain("USER root");
+    expect(df).toContain("USER ${AGENT_USER}");
+  });
+
+  it("uses provided base image", () => {
+    const df = generateCustomDockerfile("heretic-agent:v2", "agent");
+    expect(df).toContain("ARG BASE_IMAGE=heretic-agent:v2");
+    expect(df).toContain("FROM ${BASE_IMAGE}");
+  });
+
+  it("uses provided agent user", () => {
+    const df = generateCustomDockerfile("heretic-agent:latest", "myuser");
+    expect(df).toContain("ARG AGENT_USER=myuser");
+    expect(df).toContain("/home/myuser/");
+  });
+
+  it("includes build instructions in comments", () => {
+    const df = generateCustomDockerfile("heretic-agent:latest", "agent");
+    expect(df).toContain("heretic-cli image apply");
+  });
+
+  it("includes example commented-out instructions", () => {
+    const df = generateCustomDockerfile("heretic-agent:latest", "agent");
+    expect(df).toContain("# RUN apt-get update");
+    expect(df).toContain("# RUN corepack install");
   });
 });
 

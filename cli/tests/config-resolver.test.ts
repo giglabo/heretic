@@ -540,7 +540,7 @@ describe("Config Resolver", () => {
       const globalProfile: AgentProfile = {
         image: "test-image:latest",
         runner: "docker",
-        agent_type: "aider",
+        agent_type: "generic",
       };
 
       mockLoadProfile.mockReturnValue(globalProfile);
@@ -551,7 +551,7 @@ describe("Config Resolver", () => {
         projectDir: "/project",
       });
 
-      expect(result.agentType).toBe("aider");
+      expect(result.agentType).toBe("generic");
     });
 
     it("should default mcpOverride to false when not specified", () => {

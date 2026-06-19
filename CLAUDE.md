@@ -42,7 +42,9 @@ The CLI lives entirely in `cli/`. Entry point is `src/index.ts` which checks for
 
 **Config Resolution** (`src/utils/config-resolver.ts`): Three-layer merge system: global profile → local override (`.heretic/cli/<profile>.yaml`) → CLI flags. Supports variable interpolation (`${VAR}`) and secrets resolution from shell scripts. Per-profile local overrides allow multiple profiles to have local configs in the same project.
 
-**Image Templates** (`src/templates/`): Pure-function generators for Docker image assets. Used by `heretic-cli image build` and `heretic-cli image generate`. Types are in `types.ts`, Dockerfile generation in `dockerfile.ts` (Handlebars template), entrypoint in `entrypoint.ts`, and resource scripts in `resources.ts`. Static assets (`.hbs`, `.sh`, bash scripts) live in `src/templates/assets/` and are embedded via Bun's `import ... with { type: "text" }` so `bun build --compile` includes them. Type declarations for these imports are in `src/types/text-imports.d.ts`.
+**Image Templates** (`src/templates/`): Pure-function generators for Docker image assets. Used by `heretic-cli image build`, `heretic-cli image generate`, and `heretic-cli image customize`. Types are in `types.ts`, Dockerfile generation in `dockerfile.ts` (Handlebars templates for both base and custom Dockerfiles), entrypoint in `entrypoint.ts`, and resource scripts in `resources.ts`. Static assets (`.hbs`, `.sh`, bash scripts) live in `src/templates/assets/` and are embedded via Bun's `import ... with { type: "text" }` so `bun build --compile` includes them. Type declarations for these imports are in `src/types/text-imports.d.ts`.
+
+**Mnemoria Client** (`src/commands/mnemoria/`): Thin HTTP client + Commander subcommands for a remote Mnemoria memory server. Entry point is `createMnemoniaCommand()` in `index.ts` (aliased `mn`). Layers: `client.ts` (MnemoniaClient with retry/timeout/error mapping), `auth.ts` (token provider + PKCE callback + device flow + refresh), `config-loader.ts` (`~/.heretic/mnemoria/config.yaml`, `auth.yaml`, `profiles/`), `output.ts` (table/json/plain formatter), `pagination.ts`, `palace-resolver.ts`, `context.ts` (shared setup used by every subcommand via `runCommand()`). The docker-runner auto-mounts host auth/config into containers when the agent profile has `mnemoria.forward_auth` / `forward_config` enabled (default), and exposes a PKCE callback port when `mnemoria.auth_port` is set.
 
 ## Agent Management
 
@@ -76,7 +78,7 @@ Never manually edit these files unless debugging. Use CLI commands for all chang
 
 ### Provider and Agent Type Inference
 
-Profiles MUST include a `provider` field (`anthropic`, `thirdparty`, or `copilot`). If missing, the config resolver infers provider from `agent_type`:
+Profiles MUST include a `provider` field (`anthropic`, `thirdparty`, `copilot`, or `kilocode`). If missing, the config resolver infers provider from `agent_type`:
 - `copilot-cli` → `copilot`
 - everything else → `anthropic`
 
@@ -91,6 +93,18 @@ When configuring an Anthropic agent with a token, the user selects the type:
 ### Onboarding Seeding
 
 For non-copilot agents, the docker-runner seeds `.claude.json` with `{ "hasCompletedOnboarding": true }` to skip Claude Code's interactive login screen. This file is bind-mounted to `/home/agent/.claude.json` and `/root/.claude.json`.
+
+### Linux Permission Handling
+
+On Linux, the entrypoint starts as root and automatically remaps the container agent user's UID/GID to match the host via `HERETIC_HOST_UID`/`HERETIC_HOST_GID` env vars (injected by the runners on `process.platform === "linux"`). It also fixes Docker socket group membership for DinD, then drops privileges via `gosu`. On macOS/Windows (Docker Desktop), no remapping occurs.
+
+### Kilocode Auth
+
+For `provider: kilocode` agents, the docker-runner creates `kilo-auth.json` in the session directory (only if it doesn't already exist) containing `{ kilo: { type: "api", key: "<KILOCODE_API_KEY>" } }`. This file is mounted to `/home/agent/.local/share/kilo/auth.json`. No Claude settings file is created for kilocode agents.
+
+### Kilocode OpenCode Settings
+
+Kilocode agents use OpenCode's config format (`opencode.json`). The `opencode_settings` profile field (like `claude_settings`) points to a global `~/.heretic/<agent>-opencode.json` created by `heretic-cli init`. The docker-runner merges global + local override (`.heretic/cli/opencode-settings.json`) and mounts the result to `~/.config/kilo/opencode.json` in the container. Default settings enable yolo/auto-approve mode (`"permission": "allow"`).
 
 ## Documentation Requirements
 

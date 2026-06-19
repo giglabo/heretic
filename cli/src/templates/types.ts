@@ -5,9 +5,15 @@
  * AgentType used in profile management.
  */
 
-export type ImageAgentType = "claude" | "copilot" | "opencode" | "gemini";
+export type ImageAgentType = "claude" | "copilot" | "opencode" | "gemini" | "kilocode";
 
-export const VALID_IMAGE_AGENTS: ImageAgentType[] = ["claude", "copilot", "opencode", "gemini"];
+export const VALID_IMAGE_AGENTS: ImageAgentType[] = [
+  "claude",
+  "copilot",
+  "opencode",
+  "gemini",
+  "kilocode",
+];
 
 export const DEFAULT_BASE_IMAGE = "node:22-bookworm-slim";
 

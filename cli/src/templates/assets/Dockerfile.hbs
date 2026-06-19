@@ -29,6 +29,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     git \
+    gosu \
     jq \
     xz-utils \
     gnupg \
@@ -66,7 +67,8 @@ RUN corepack enable
 {{/if}}
 {{#if withPython}}
 {{#if pythonVersionSpecific}}
-# Install Python {{{pythonVersion}}} from deadsnakes PPA
+{{#if isUbuntuBase}}
+# Install Python {{{pythonVersion}}} from deadsnakes PPA (Ubuntu base)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     software-properties-common \
     curl \
@@ -76,11 +78,34 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python{{{pythonVersion}}} \
     python{{{pythonVersion}}}-venv \
     python{{{pythonVersion}}}-dev \
+    && (apt-get install -y --no-install-recommends python{{{pythonVersion}}}-distutils 2>/dev/null || true) \
     && rm -rf /var/lib/apt/lists/* \
     && ln -sf /usr/bin/python{{{pythonVersion}}} /usr/bin/python3 \
     && ln -sf /usr/bin/python{{{pythonVersion}}} /usr/bin/python \
-    && curl -sS https://bootstrap.pypa.io/get-pip.py | python{{{pythonVersion}}}
+    && (python{{{pythonVersion}}} -m ensurepip --upgrade 2>/dev/null \
+        || curl -sS https://bootstrap.pypa.io/get-pip.py | python{{{pythonVersion}}})
 
+{{else}}
+# Install Python {{{pythonStandaloneFull}}} from astral-sh/python-build-standalone
+# (deadsnakes PPA is Ubuntu-only; this path covers Debian and other distros)
+RUN case "${TARGETARCH}" in \
+        amd64) PY_ARCH="x86_64" ;; \
+        arm64) PY_ARCH="aarch64" ;; \
+        *) PY_ARCH="x86_64" ;; \
+    esac \
+    && PY_TARBALL="cpython-{{{pythonStandaloneFull}}}+{{{pythonStandaloneRelease}}}-${PY_ARCH}-unknown-linux-gnu-install_only_stripped.tar.gz" \
+    && curl -fsSL "https://github.com/astral-sh/python-build-standalone/releases/download/{{{pythonStandaloneRelease}}}/${PY_TARBALL}" \
+    | tar -C /opt -xzf - \
+    && mv /opt/python /opt/python{{{pythonVersion}}} \
+    && ln -sf /opt/python{{{pythonVersion}}}/bin/python{{{pythonVersion}}} /usr/local/bin/python{{{pythonVersion}}} \
+    && ln -sf /opt/python{{{pythonVersion}}}/bin/python{{{pythonVersion}}} /usr/local/bin/python3 \
+    && ln -sf /opt/python{{{pythonVersion}}}/bin/python{{{pythonVersion}}} /usr/local/bin/python \
+    && /opt/python{{{pythonVersion}}}/bin/python{{{pythonVersion}}} -m ensurepip --upgrade \
+    && ln -sf /opt/python{{{pythonVersion}}}/bin/pip{{{pythonVersion}}} /usr/local/bin/pip{{{pythonVersion}}} \
+    && ln -sf /opt/python{{{pythonVersion}}}/bin/pip{{{pythonVersion}}} /usr/local/bin/pip3 \
+    && ln -sf /opt/python{{{pythonVersion}}}/bin/pip{{{pythonVersion}}} /usr/local/bin/pip
+
+{{/if}}
 {{else}}
 # Install Python 3 and tools (distro default)
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -134,18 +159,20 @@ RUN case "${TARGETARCH}" in \
     esac \
     && mkdir -p /opt/java \
     && cd /opt/java \
-    && wget -q "https://github.com/adoptium/temurin{{{javaVersion}}}-binaries/releases/download/jdk-{{{javaVersion}}}.0.2%2B13/OpenJDK{{{javaVersion}}}U-jdk_${JAVA_ARCH}_linux_hotspot_{{{javaVersion}}}.0.2_13.tar.gz" \
-    && tar -xzf OpenJDK*.tar.gz \
-    && rm OpenJDK*.tar.gz \
-    && mv jdk* jdk \
+    && wget -q --trust-server-names -O jdk.tar.gz "https://api.adoptium.net/v3/binary/latest/{{{javaVersion}}}/ga/linux/${JAVA_ARCH}/jdk/hotspot/normal/eclipse" \
+    && tar -xzf jdk.tar.gz \
+    && rm jdk.tar.gz \
+    && mv jdk-* jdk \
     && ln -sf /opt/java/jdk/bin/* /usr/local/bin/
 
 ENV JAVA_HOME="/opt/java/jdk"
 ENV PATH="${JAVA_HOME}/bin:${PATH}"
 
-# Install Maven 3.9.6
-RUN curl -fsSL "https://dlcdn.apache.org/maven/maven-3/3.9.6/binaries/apache-maven-3.9.6-bin.tar.gz" \
-    | tar -C /opt -xzf - \
+# Install Maven 3.9.6 (archive.apache.org is permanent; dlcdn rotates older versions off)
+RUN curl -fsSL "https://archive.apache.org/dist/maven/maven-3/3.9.6/binaries/apache-maven-3.9.6-bin.tar.gz" \
+    -o /tmp/maven.tar.gz \
+    && tar -C /opt -xzf /tmp/maven.tar.gz \
+    && rm /tmp/maven.tar.gz \
     && ln -sf /opt/apache-maven-3.9.6/bin/mvn /usr/local/bin/mvn
 
 # Install Gradle 8.5
@@ -193,12 +220,19 @@ COPY sidecar-exec /opt/sidecar/sidecar-exec
 COPY ssh-exec /opt/sidecar/ssh-exec
 RUN chmod +x /opt/sidecar/sidecar-exec /opt/sidecar/ssh-exec \
     && mkdir -p /opt/sidecar/wrappers
+COPY entrypoint.sh /opt/heretic/entrypoint.sh
+RUN chmod +x /opt/heretic/entrypoint.sh
 ENV PATH="/opt/sidecar/wrappers:${PATH}"
 
-# Create agent user
-RUN (userdel -r node 2>/dev/null || true) \
-    && groupadd -g ${AGENT_GID} ${AGENT_USER} \
-    && useradd -m -s /bin/bash -u ${AGENT_UID} -g ${AGENT_GID} ${AGENT_USER}
+# Create agent user — drop any pre-existing user/group on the target UID/GID
+# (node base has `node`=1000, Ubuntu base has `ubuntu`=1000)
+RUN set -eu; \
+    existing_user="$(getent passwd ${AGENT_UID} | cut -d: -f1 || true)"; \
+    if [ -n "$existing_user" ]; then userdel -r "$existing_user" 2>/dev/null || true; fi; \
+    existing_group="$(getent group ${AGENT_GID} | cut -d: -f1 || true)"; \
+    if [ -n "$existing_group" ]; then groupdel "$existing_group" 2>/dev/null || true; fi; \
+    groupadd -g ${AGENT_GID} ${AGENT_USER}; \
+    useradd -m -s /bin/bash -u ${AGENT_UID} -g ${AGENT_GID} ${AGENT_USER}
 
 {{#if withRust}}
 # Copy Rust installation for agent user
@@ -210,9 +244,10 @@ RUN cp -r /root/.cargo /home/${AGENT_USER}/.cargo \
 {{/if}}
 # {{{dirSectionComment}}}
 RUN mkdir -p {{{agentDirs}}} \
-    && chown -R ${AGENT_USER}:${AGENT_USER} /home/${AGENT_USER} /workspace
+    && chown -R ${AGENT_USER}:${AGENT_USER} /home/${AGENT_USER} /workspace \
+    && chown ${AGENT_USER}:${AGENT_USER} /opt/sidecar/wrappers
 
-USER ${AGENT_USER}
+ENV AGENT_USER="${AGENT_USER}"
 WORKDIR /home/${AGENT_USER}
 
 # Runtime environment variables
@@ -224,6 +259,9 @@ ENV REPO_PATH="/workspace"
 ENV PROMPT_FILE=""
 ENV AGENT_ARGS=""
 ENV AGENT_OUTPUT_FORMAT="stream-json"
+
+# Entrypoint handles UID remapping (Linux) then drops to agent user via gosu
+ENTRYPOINT ["/opt/heretic/entrypoint.sh"]
 
 # Default command - interactive shell
 CMD ["/bin/bash"]

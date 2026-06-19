@@ -42,7 +42,7 @@ const THIRDPARTY_PRESET_DEFAULTS: Record<
 > = {
   zai: {
     url: "https://api.z.ai/api/anthropic",
-    model: "glm-4.7",
+    model: "glm-5",
     smallModel: "glm-4.5-air",
     defaultName: "claude-zai",
     defaultEnvVars: {
@@ -81,7 +81,7 @@ type AnthropicTokenType = "api" | "oauth";
 
 interface AgentInput {
   name: string;
-  type: "anthropic" | "thirdparty" | "copilot";
+  type: "anthropic" | "thirdparty" | "copilot" | "kilocode";
   dockerImage: string;
   token: string;
   apiUrl?: string; // Only for third-party
@@ -139,7 +139,7 @@ echo "${token}"
 
 /**
  * Main model environment variables for third-party providers
- * Set to the primary model (e.g. glm-4.7)
+ * Set to the primary model (e.g. glm-5)
  */
 const MAIN_MODEL_ENV_VARS = [
   "ANTHROPIC_MODEL",
@@ -224,12 +224,41 @@ function createClaudeSettings(
 }
 
 /**
+ * Create OpenCode settings (opencode.json) for kilocode agents.
+ * Sets "permission": "allow" for yolo/auto-approve mode.
+ */
+function createOpencodeSettings(hereticDir: string, agentName: string): string {
+  const destPath = join(hereticDir, `${agentName}-opencode.json`);
+  const settings = {
+    $schema: "https://opencode.ai/config.json",
+    permission: "allow",
+  };
+  writeFileSync(destPath, JSON.stringify(settings, null, 2));
+  return destPath;
+}
+
+/**
+ * Create Kilocode global MCP settings (mcp_settings.json) for kilocode agents.
+ * Starts with an empty mcpServers object; users can add servers via `heretic-cli agents mcp`.
+ */
+function createKilocodeMcpSettings(hereticDir: string, agentName: string): string {
+  const destPath = join(hereticDir, `${agentName}-kilocode-mcp.json`);
+  const settings = {
+    mcpServers: {},
+  };
+  writeFileSync(destPath, JSON.stringify(settings, null, 2));
+  return destPath;
+}
+
+/**
  * Create an agent profile from user input
  */
 function createAgentProfile(
   input: AgentInput,
   secretScriptPath: string | undefined,
-  settingsPath: string | undefined
+  settingsPath: string | undefined,
+  opencodeSettingsPath?: string | undefined,
+  kilocodeMcpSettingsPath?: string | undefined
 ): AgentProfile {
   const envVarName = input.name.toUpperCase().replace(/-/g, "_") + "_API_KEY";
 
@@ -237,6 +266,7 @@ function createAgentProfile(
     anthropic: "Anthropic agent",
     thirdparty: input.preset ? `Third-party agent (${input.preset})` : "Third-party agent",
     copilot: "Copilot agent",
+    kilocode: "Kilocode agent",
   };
 
   const profile: AgentProfile = {
@@ -256,6 +286,8 @@ function createAgentProfile(
     workdir: "/workspace",
     env: {},
     ...(settingsPath && { claude_settings: settingsPath }),
+    ...(opencodeSettingsPath && { opencode_settings: opencodeSettingsPath }),
+    ...(kilocodeMcpSettingsPath && { kilocode_mcp_settings: kilocodeMcpSettingsPath }),
   };
 
   // Only add secrets if we have a secret script
@@ -314,6 +346,12 @@ function createAgentProfile(
       };
     }
     // No token — profile has no token env vars, user can configure later
+  } else if (input.type === "kilocode") {
+    if (secretScriptPath) {
+      profile.env = {
+        KILOCODE_API_KEY: `\${${envVarName}}`,
+      };
+    }
   }
 
   return profile;
@@ -772,6 +810,54 @@ async function configureCopilotAgent(existingName?: string): Promise<AgentInput>
 }
 
 /**
+ * Configure a Kilocode agent
+ */
+async function configureKilocodeAgent(existingName?: string): Promise<AgentInput> {
+  const answers = await inquirer.prompt([
+    {
+      type: "input",
+      name: "name",
+      message: "Enter a unique name for this Kilocode agent:",
+      default: existingName || "kilocode",
+      validate: (input: string): string | boolean => {
+        if (!input || !input.trim()) {
+          return "Agent name is required";
+        }
+        if (!/^[a-z0-9-_]+$/i.test(input)) {
+          return "Agent name can only contain letters, numbers, hyphens, and underscores";
+        }
+        return true;
+      },
+    },
+    {
+      type: "input",
+      name: "dockerImage",
+      message: "Docker image for this agent:",
+      validate: (input: string): string | boolean => {
+        if (!input || !input.trim()) {
+          return "Docker image is required";
+        }
+        return true;
+      },
+    },
+    {
+      type: "input",
+      name: "token",
+      message: "Enter your Kilocode API key (optional, press Enter to skip):",
+      default: "",
+      validate: (): boolean => true,
+    },
+  ]);
+
+  return {
+    name: answers.name,
+    type: "kilocode",
+    dockerImage: answers.dockerImage,
+    token: answers.token?.trim() || "",
+  };
+}
+
+/**
  * Manage agent profiles (add, delete)
  */
 async function manageAgents(): Promise<void> {
@@ -820,6 +906,7 @@ async function manageAgents(): Promise<void> {
         { name: "Anthropic (direct API)", value: "anthropic" as const },
         { name: "Third-Party (ZAI, Kimi, or custom)", value: "thirdparty" as const },
         { name: "Copilot (custom API)", value: "copilot" as const },
+        { name: "Kilocode", value: "kilocode" as const },
       ]);
 
       let agentInput: AgentInput;
@@ -827,6 +914,8 @@ async function manageAgents(): Promise<void> {
         agentInput = await configureAnthropicAgent();
       } else if (agentType === "thirdparty") {
         agentInput = await configureThirdPartyAgent();
+      } else if (agentType === "kilocode") {
+        agentInput = await configureKilocodeAgent();
       } else {
         agentInput = await configureCopilotAgent();
       }
@@ -858,9 +947,9 @@ async function manageAgents(): Promise<void> {
         logger.info("  Using global Copilot/GitHub token (no dedicated secret script)");
       }
 
-      // Create Claude settings file (not applicable for copilot agents)
+      // Create Claude settings file (not applicable for copilot or kilocode agents)
       let settingsPath: string | undefined;
-      if (agentInput.type !== "copilot") {
+      if (agentInput.type !== "copilot" && agentInput.type !== "kilocode") {
         settingsPath = createClaudeSettings(
           hereticDir,
           agentInput.name,
@@ -873,8 +962,24 @@ async function manageAgents(): Promise<void> {
         logger.info(`✓ Created Claude settings: ${settingsPath}`);
       }
 
+      // Create OpenCode settings and global MCP settings for kilocode agents
+      let opencodeSettingsPath: string | undefined;
+      let kilocodeMcpSettingsPath: string | undefined;
+      if (agentInput.type === "kilocode") {
+        opencodeSettingsPath = createOpencodeSettings(hereticDir, agentInput.name);
+        logger.info(`✓ Created OpenCode settings: ${opencodeSettingsPath}`);
+        kilocodeMcpSettingsPath = createKilocodeMcpSettings(hereticDir, agentInput.name);
+        logger.info(`✓ Created Kilocode MCP settings: ${kilocodeMcpSettingsPath}`);
+      }
+
       // Create and save profile
-      const profile = createAgentProfile(agentInput, secretScriptPath, settingsPath);
+      const profile = createAgentProfile(
+        agentInput,
+        secretScriptPath,
+        settingsPath,
+        opencodeSettingsPath,
+        kilocodeMcpSettingsPath
+      );
       saveProfile(agentInput.name, profile);
       logger.info(`✓ Created profile: ${profilePath}`);
     } else if (action === "delete") {

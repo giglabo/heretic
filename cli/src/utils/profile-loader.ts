@@ -155,7 +155,7 @@ export function validateProfileDetailed(profile: unknown): ValidationResult {
     if (typeof p.agent_type !== "string") {
       errors.push("Profile field 'agent_type' must be a string");
     } else {
-      const validAgentTypes: AgentType[] = ["claude", "aider", "copilot-cli", "generic"];
+      const validAgentTypes: AgentType[] = ["claude", "copilot-cli", "kilocode-cli", "generic"];
       if (!validAgentTypes.includes(p.agent_type as AgentType)) {
         errors.push(`Profile field 'agent_type' must be one of: ${validAgentTypes.join(", ")}`);
       }
@@ -167,7 +167,7 @@ export function validateProfileDetailed(profile: unknown): ValidationResult {
     if (typeof p.provider !== "string") {
       errors.push("Profile field 'provider' must be a string");
     } else {
-      const validProviderTypes: ProviderType[] = ["anthropic", "thirdparty", "copilot"];
+      const validProviderTypes: ProviderType[] = ["anthropic", "thirdparty", "copilot", "kilocode"];
       if (!validProviderTypes.includes(p.provider as ProviderType)) {
         errors.push(`Profile field 'provider' must be one of: ${validProviderTypes.join(", ")}`);
       }
@@ -311,11 +311,24 @@ export function validateProfileDetailed(profile: unknown): ValidationResult {
         if (!s.name || typeof s.name !== "string") {
           errors.push(`Profile field 'mcp[${index}].name' is required and must be a string`);
         }
-        if (!s.command || typeof s.command !== "string") {
-          errors.push(`Profile field 'mcp[${index}].command' is required and must be a string`);
-        }
-        if (s.args !== undefined && !Array.isArray(s.args)) {
-          errors.push(`Profile field 'mcp[${index}].args' must be an array`);
+        const isHttp = s.type === "http" || (!s.type && s.url && typeof s.url === "string");
+        if (isHttp) {
+          if (!s.url || typeof s.url !== "string") {
+            errors.push(`Profile field 'mcp[${index}].url' is required for http transport`);
+          }
+          if (
+            s.headers !== undefined &&
+            (typeof s.headers !== "object" || Array.isArray(s.headers))
+          ) {
+            errors.push(`Profile field 'mcp[${index}].headers' must be an object`);
+          }
+        } else {
+          if (!s.command || typeof s.command !== "string") {
+            errors.push(`Profile field 'mcp[${index}].command' is required and must be a string`);
+          }
+          if (s.args !== undefined && !Array.isArray(s.args)) {
+            errors.push(`Profile field 'mcp[${index}].args' must be an array`);
+          }
         }
         if (s.env !== undefined && (typeof s.env !== "object" || Array.isArray(s.env))) {
           errors.push(`Profile field 'mcp[${index}].env' must be an object`);

@@ -315,7 +315,7 @@ export async function runUpdate(_args: string[] = []): Promise<void> {
     logger.info(`Current version: ${currentVersion}`);
     logger.info("This CLI was installed via npm/bun. To update, run:");
     logger.info("");
-    logger.info("  bun update -g heretic-cli");
+    logger.info("  bun update -g @giglabo/heretic-cli");
     logger.info("");
     return;
   }

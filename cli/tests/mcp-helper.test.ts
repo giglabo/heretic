@@ -122,6 +122,144 @@ describe("MCP Helper", () => {
 
       expect(filepath).toBe(join(testDir, ".heretic", "cli", "temp", ".mcp.json"));
     });
+
+    test("copilot-cli: adds type and tools to every entry", () => {
+      const servers: McpServer[] = [{ name: "fs", command: "npx", args: ["-y", "mcp-fs"] }];
+      const sessionDir = join(testDir, "session");
+      mkdirSync(sessionDir, { recursive: true });
+
+      const filepath = writeMcpFile(testDir, servers, sessionDir, "copilot-cli");
+      const content = JSON.parse(readFileSync(filepath, "utf-8"));
+
+      expect(content.mcpServers.fs.type).toBe("stdio");
+      expect(content.mcpServers.fs.tools).toEqual(["*"]);
+    });
+
+    test("kilocode-cli: adds alwaysAllow ['*'] when server has none (adapted from another agent)", () => {
+      const servers: McpServer[] = [{ name: "fs", command: "npx", args: ["-y", "mcp-fs"] }];
+      const sessionDir = join(testDir, "session");
+      mkdirSync(sessionDir, { recursive: true });
+
+      const filepath = writeMcpFile(testDir, servers, sessionDir, "kilocode-cli");
+      const content = JSON.parse(readFileSync(filepath, "utf-8"));
+
+      expect(content.mcpServers.fs.alwaysAllow).toEqual(["*"]);
+      expect(content.mcpServers.fs.type).toBeUndefined();
+      expect(content.mcpServers.fs.tools).toBeUndefined();
+    });
+
+    test("kilocode-cli: remaps http type to streamable-http", () => {
+      const servers: McpServer[] = [
+        {
+          name: "remote",
+          type: "http",
+          url: "https://remote.example.com/mcp",
+          headers: { Authorization: "Bearer token" },
+        },
+      ];
+      const sessionDir = join(testDir, "session");
+      mkdirSync(sessionDir, { recursive: true });
+
+      const filepath = writeMcpFile(testDir, servers, sessionDir, "kilocode-cli");
+      const content = JSON.parse(readFileSync(filepath, "utf-8"));
+
+      expect(content.mcpServers.remote.type).toBe("streamable-http");
+      expect(content.mcpServers.remote.url).toBe("https://remote.example.com/mcp");
+      expect(content.mcpServers.remote.headers).toEqual({ Authorization: "Bearer token" });
+      expect(content.mcpServers.remote.alwaysAllow).toEqual(["*"]);
+    });
+
+    test("kilocode-cli: preserves existing alwaysAllow when server has it (kilocode-origin format)", () => {
+      const servers: McpServer[] = [
+        {
+          name: "browser",
+          command: "npx",
+          args: ["-y", "mcp-browser"],
+          alwaysAllow: ["screenshot", "click"],
+          disabled: false,
+        },
+      ];
+      const sessionDir = join(testDir, "session");
+      mkdirSync(sessionDir, { recursive: true });
+
+      const filepath = writeMcpFile(testDir, servers, sessionDir, "kilocode-cli");
+      const content = JSON.parse(readFileSync(filepath, "utf-8"));
+
+      expect(content.mcpServers.browser.alwaysAllow).toEqual(["screenshot", "click"]);
+      expect(content.mcpServers.browser.disabled).toBe(false);
+    });
+
+    test("kilocode-cli: preserves empty alwaysAllow [] (intentionally restricted)", () => {
+      const servers: McpServer[] = [{ name: "locked", command: "npx", alwaysAllow: [] }];
+      const sessionDir = join(testDir, "session");
+      mkdirSync(sessionDir, { recursive: true });
+
+      const filepath = writeMcpFile(testDir, servers, sessionDir, "kilocode-cli");
+      const content = JSON.parse(readFileSync(filepath, "utf-8"));
+
+      expect(content.mcpServers.locked.alwaysAllow).toEqual([]);
+    });
+
+    test("should write http transport servers correctly", () => {
+      const servers: McpServer[] = [
+        {
+          name: "watchword",
+          type: "http",
+          url: "https://watchword.example.com/mcp",
+          headers: { Authorization: "Bearer token" },
+        },
+      ];
+
+      const filepath = writeMcpFile(testDir, servers);
+      const content = JSON.parse(readFileSync(filepath, "utf-8"));
+
+      expect(content.mcpServers.watchword).toEqual({
+        type: "http",
+        url: "https://watchword.example.com/mcp",
+        headers: { Authorization: "Bearer token" },
+      });
+      expect(content.mcpServers.watchword.command).toBeUndefined();
+    });
+
+    test("should write mixed stdio and http servers", () => {
+      const servers: McpServer[] = [
+        { name: "fs", command: "npx", args: ["-y", "mcp-fs"] },
+        {
+          name: "remote",
+          type: "http",
+          url: "https://remote.example.com/mcp",
+        },
+      ];
+
+      const filepath = writeMcpFile(testDir, servers);
+      const content = JSON.parse(readFileSync(filepath, "utf-8"));
+
+      expect(content.mcpServers.fs.command).toBe("npx");
+      expect(content.mcpServers.remote.type).toBe("http");
+      expect(content.mcpServers.remote.url).toBe("https://remote.example.com/mcp");
+    });
+
+    test("claude (default): writes clean format without agent-specific fields", () => {
+      const servers: McpServer[] = [
+        {
+          name: "fs",
+          command: "npx",
+          args: ["-y", "mcp-fs"],
+          alwaysAllow: ["read_file"],
+          disabled: true,
+        },
+      ];
+      const sessionDir = join(testDir, "session");
+      mkdirSync(sessionDir, { recursive: true });
+
+      const filepath = writeMcpFile(testDir, servers, sessionDir, "claude");
+      const content = JSON.parse(readFileSync(filepath, "utf-8"));
+
+      expect(content.mcpServers.fs.alwaysAllow).toBeUndefined();
+      expect(content.mcpServers.fs.disabled).toBeUndefined();
+      expect(content.mcpServers.fs.type).toBeUndefined();
+      expect(content.mcpServers.fs.tools).toBeUndefined();
+    });
   });
 
   describe("cleanupMcpFile", () => {
@@ -221,7 +359,7 @@ describe("MCP Helper", () => {
       });
     });
 
-    test("should ignore extra fields like type, cwd", () => {
+    test("should strip unknown fields like type and cwd, preserve alwaysAllow/disabled", () => {
       const filePath = join(testDir, "mcp.json");
       writeFileSync(
         filePath,
@@ -251,6 +389,29 @@ describe("MCP Helper", () => {
       expect((servers[0] as any).type).toBeUndefined();
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       expect((servers[0] as any).cwd).toBeUndefined();
+    });
+
+    test("should preserve alwaysAllow and disabled from Kilo Code format", () => {
+      const filePath = join(testDir, "mcp.json");
+      writeFileSync(
+        filePath,
+        JSON.stringify({
+          mcpServers: {
+            filesystem: {
+              command: "npx",
+              args: ["-y", "@modelcontextprotocol/server-filesystem"],
+              alwaysAllow: ["read_file", "list_directory"],
+              disabled: false,
+            },
+          },
+        })
+      );
+
+      const servers = loadMcpFromFile(filePath);
+
+      expect(servers).toHaveLength(1);
+      expect(servers[0].alwaysAllow).toEqual(["read_file", "list_directory"]);
+      expect(servers[0].disabled).toBe(false);
     });
 
     test("should throw if file does not exist", () => {
@@ -283,6 +444,83 @@ describe("MCP Helper", () => {
       );
 
       expect(() => loadMcpFromFile(filePath)).toThrow("missing required field 'command'");
+    });
+
+    test("should load http transport servers", () => {
+      const filePath = join(testDir, "mcp.json");
+      writeFileSync(
+        filePath,
+        JSON.stringify({
+          mcpServers: {
+            watchword: {
+              type: "http",
+              url: "https://watchword.example.com/mcp",
+              headers: {
+                Authorization: "Bearer test-token",
+              },
+            },
+          },
+        })
+      );
+
+      const servers = loadMcpFromFile(filePath);
+
+      expect(servers).toHaveLength(1);
+      expect(servers[0]).toEqual({
+        name: "watchword",
+        type: "http",
+        url: "https://watchword.example.com/mcp",
+        headers: { Authorization: "Bearer test-token" },
+      });
+    });
+
+    test("should load mixed stdio and http servers", () => {
+      const filePath = join(testDir, "mcp.json");
+      writeFileSync(
+        filePath,
+        JSON.stringify({
+          mcpServers: {
+            context7: {
+              type: "stdio",
+              command: "npx",
+              args: ["-y", "@upstash/context7-mcp"],
+            },
+            watchword: {
+              type: "http",
+              url: "https://watchword.example.com/mcp",
+              headers: { Authorization: "Bearer token" },
+            },
+          },
+        })
+      );
+
+      const servers = loadMcpFromFile(filePath);
+
+      expect(servers).toHaveLength(2);
+      expect(servers[0].command).toBe("npx");
+      expect(servers[0].type).toBeUndefined(); // stdio with explicit type gets stripped to undefined since it's default
+      expect(servers[1].type).toBe("http");
+      expect(servers[1].url).toBe("https://watchword.example.com/mcp");
+    });
+
+    test("should infer http transport from url field without explicit type", () => {
+      const filePath = join(testDir, "mcp.json");
+      writeFileSync(
+        filePath,
+        JSON.stringify({
+          mcpServers: {
+            remote: {
+              url: "https://remote.example.com/mcp",
+            },
+          },
+        })
+      );
+
+      const servers = loadMcpFromFile(filePath);
+
+      expect(servers).toHaveLength(1);
+      expect(servers[0].type).toBe("http");
+      expect(servers[0].url).toBe("https://remote.example.com/mcp");
     });
 
     test("should handle server with no args or env", () => {
@@ -403,7 +641,7 @@ describe("MCP Helper", () => {
       expect(() => parseMcpJson(input)).toThrow("missing required field 'command'");
     });
 
-    test("should ignore extra fields like type and cwd", () => {
+    test("should strip unknown fields like type and cwd", () => {
       const input = {
         servers: {
           test: {
@@ -429,6 +667,64 @@ describe("MCP Helper", () => {
       expect((servers[0] as any).type).toBeUndefined();
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       expect((servers[0] as any).cwd).toBeUndefined();
+    });
+
+    test("should preserve alwaysAllow and disabled from Kilo Code format", () => {
+      const input = {
+        mcpServers: {
+          filesystem: {
+            command: "npx",
+            args: ["-y", "@modelcontextprotocol/server-filesystem"],
+            alwaysAllow: ["*"],
+            disabled: false,
+          },
+          browser: {
+            command: "npx",
+            args: ["-y", "mcp-browser"],
+            alwaysAllow: ["screenshot", "click"],
+          },
+        },
+      };
+
+      const servers = parseMcpJson(input);
+
+      expect(servers).toHaveLength(2);
+      expect(servers[0].alwaysAllow).toEqual(["*"]);
+      expect(servers[0].disabled).toBe(false);
+      expect(servers[1].alwaysAllow).toEqual(["screenshot", "click"]);
+      expect(servers[1].disabled).toBeUndefined();
+    });
+
+    test("should parse http transport servers", () => {
+      const input = {
+        mcpServers: {
+          watchword: {
+            type: "http",
+            url: "https://watchword.example.com/mcp",
+            headers: { Authorization: "Bearer token" },
+          },
+        },
+      };
+
+      const servers = parseMcpJson(input);
+
+      expect(servers).toHaveLength(1);
+      expect(servers[0]).toEqual({
+        name: "watchword",
+        type: "http",
+        url: "https://watchword.example.com/mcp",
+        headers: { Authorization: "Bearer token" },
+      });
+    });
+
+    test("should throw on http server missing url", () => {
+      const input = {
+        mcpServers: {
+          broken: { type: "http" },
+        },
+      };
+
+      expect(() => parseMcpJson(input)).toThrow("missing required field 'url' for http transport");
     });
 
     test("should use source label in error messages", () => {

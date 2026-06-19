@@ -5,7 +5,7 @@
  */
 
 import { describe, test, expect, afterEach, beforeEach } from "bun:test";
-import { mkdtempSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, writeFileSync, readFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DockerRunner } from "../src/runners/docker-runner";
@@ -357,6 +357,115 @@ describe("DockerRunner", () => {
     expect(claudeBind).toBeUndefined();
   });
 
+  describe("prepareClaudeSettings MCP injection", () => {
+    test("injects enableAllProjectMcpServers and enabledMcpjsonServers when mcp is configured", () => {
+      const globalSettingsPath = join(tempProjectDir, "global-settings.json");
+      writeFileSync(globalSettingsPath, JSON.stringify({ model: "opus" }, null, 2));
+
+      const runner = new DockerRunner({
+        ...mockConfig,
+        claudeSettings: globalSettingsPath,
+        mcp: [
+          { name: "trello", command: "npx", args: ["-y", "trello-mcp"] },
+          { name: "github", command: "npx", args: ["-y", "github-mcp"] },
+        ],
+      });
+      const prepareClaudeSettings = (runner as any).prepareClaudeSettings.bind(runner);
+      prepareClaudeSettings(globalSettingsPath);
+
+      const sessionDir = join(tempProjectDir, ".heretic", "temp", "default");
+      const settings = JSON.parse(readFileSync(join(sessionDir, "settings.json"), "utf-8"));
+
+      expect(settings.enableAllProjectMcpServers).toBe(true);
+      expect(settings.enabledMcpjsonServers).toEqual(["trello", "github"]);
+      expect(settings.model).toBe("opus"); // existing field preserved
+    });
+
+    test("does not inject MCP fields when mcp array is empty", () => {
+      const globalSettingsPath = join(tempProjectDir, "global-settings.json");
+      writeFileSync(globalSettingsPath, JSON.stringify({ model: "opus" }, null, 2));
+
+      const runner = new DockerRunner({ ...mockConfig, mcp: [] });
+      const prepareClaudeSettings = (runner as any).prepareClaudeSettings.bind(runner);
+      prepareClaudeSettings(globalSettingsPath);
+
+      const sessionDir = join(tempProjectDir, ".heretic", "temp", "default");
+      const settings = JSON.parse(readFileSync(join(sessionDir, "settings.json"), "utf-8"));
+
+      expect(settings.enableAllProjectMcpServers).toBeUndefined();
+      expect(settings.enabledMcpjsonServers).toBeUndefined();
+    });
+
+    test("does not inject MCP fields when mcp is undefined", () => {
+      const globalSettingsPath = join(tempProjectDir, "global-settings.json");
+      writeFileSync(globalSettingsPath, JSON.stringify({ model: "opus" }, null, 2));
+
+      const runner = new DockerRunner({ ...mockConfig, mcp: undefined });
+      const prepareClaudeSettings = (runner as any).prepareClaudeSettings.bind(runner);
+      prepareClaudeSettings(globalSettingsPath);
+
+      const sessionDir = join(tempProjectDir, ".heretic", "temp", "default");
+      const settings = JSON.parse(readFileSync(join(sessionDir, "settings.json"), "utf-8"));
+
+      expect(settings.enableAllProjectMcpServers).toBeUndefined();
+      expect(settings.enabledMcpjsonServers).toBeUndefined();
+    });
+
+    test("MCP injection preserves merged global + local settings", () => {
+      const globalSettingsPath = join(tempProjectDir, "global-settings.json");
+      writeFileSync(
+        globalSettingsPath,
+        JSON.stringify({ model: "opus", permissions: ["read"] }, null, 2)
+      );
+
+      const localDir = join(tempProjectDir, ".heretic", "cli");
+      mkdirSync(localDir, { recursive: true });
+      writeFileSync(
+        join(localDir, "claude-settings.json"),
+        JSON.stringify({ model: "sonnet" }, null, 2)
+      );
+
+      const runner = new DockerRunner({
+        ...mockConfig,
+        claudeSettings: globalSettingsPath,
+        mcp: [{ name: "trello", command: "npx" }],
+      });
+      const prepareClaudeSettings = (runner as any).prepareClaudeSettings.bind(runner);
+      prepareClaudeSettings(globalSettingsPath);
+
+      const sessionDir = join(tempProjectDir, ".heretic", "temp", "default");
+      const settings = JSON.parse(readFileSync(join(sessionDir, "settings.json"), "utf-8"));
+
+      expect(settings.enableAllProjectMcpServers).toBe(true);
+      expect(settings.enabledMcpjsonServers).toEqual(["trello"]);
+      expect(settings.model).toBe("sonnet"); // local override wins
+      expect(settings.permissions).toEqual(["read"]); // from global
+    });
+
+    test("skips injection when session settings.json already exists", () => {
+      const globalSettingsPath = join(tempProjectDir, "global-settings.json");
+      writeFileSync(globalSettingsPath, JSON.stringify({ model: "opus" }, null, 2));
+
+      // Pre-seed the session settings file as if a prior session already wrote it
+      const sessionDir = join(tempProjectDir, ".heretic", "temp", "default");
+      mkdirSync(sessionDir, { recursive: true });
+      writeFileSync(join(sessionDir, "settings.json"), JSON.stringify({ model: "haiku" }, null, 2));
+
+      const runner = new DockerRunner({
+        ...mockConfig,
+        mcp: [{ name: "trello", command: "npx" }],
+      });
+      const prepareClaudeSettings = (runner as any).prepareClaudeSettings.bind(runner);
+      prepareClaudeSettings(globalSettingsPath);
+
+      const settings = JSON.parse(readFileSync(join(sessionDir, "settings.json"), "utf-8"));
+
+      // Should NOT have been overwritten — MCP keys absent, original model preserved
+      expect(settings.enableAllProjectMcpServers).toBeUndefined();
+      expect(settings.model).toBe("haiku");
+    });
+  });
+
   describe("MCP config tests", () => {
     let tempProjectDir: string;
 
@@ -417,6 +526,47 @@ describe("DockerRunner", () => {
       // With mcpOverride: true, MCP should always be mounted
       const mcpBind = options.HostConfig?.Binds?.find((b: string) => b.includes(".mcp.json"));
       expect(mcpBind).toBeDefined();
+    });
+  });
+
+  describe("Linux UID/GID injection", () => {
+    test("injects HERETIC_HOST_UID and HERETIC_HOST_GID on Linux", () => {
+      // Temporarily mock process.platform
+      const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+      Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+
+      try {
+        const runner = new DockerRunner(mockConfig);
+        const translateConfig = (runner as any).translateConfig.bind(runner);
+
+        const options = translateConfig();
+        const uidEnv = options.Env?.find((e: string) => e.startsWith("HERETIC_HOST_UID="));
+        const gidEnv = options.Env?.find((e: string) => e.startsWith("HERETIC_HOST_GID="));
+        expect(uidEnv).toBeDefined();
+        expect(gidEnv).toBeDefined();
+      } finally {
+        if (originalPlatform) {
+          Object.defineProperty(process, "platform", originalPlatform);
+        }
+      }
+    });
+
+    test("does not inject HERETIC_HOST_UID on non-Linux platforms", () => {
+      const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+      Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+
+      try {
+        const runner = new DockerRunner(mockConfig);
+        const translateConfig = (runner as any).translateConfig.bind(runner);
+
+        const options = translateConfig();
+        const uidEnv = options.Env?.find((e: string) => e.startsWith("HERETIC_HOST_UID="));
+        expect(uidEnv).toBeUndefined();
+      } finally {
+        if (originalPlatform) {
+          Object.defineProperty(process, "platform", originalPlatform);
+        }
+      }
     });
   });
 });

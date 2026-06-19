@@ -87,7 +87,7 @@ Users can write logs to a file with `--log-file <path>`. File logs are always in
 | File | Purpose |
 |------|---------|
 | `types.ts` | `ImageAgentType`, `ImageBuildConfig`, `VALID_IMAGE_AGENTS`, `DEFAULT_BASE_IMAGE` |
-| `dockerfile.ts` | `generateDockerfile()` — compiles Handlebars template with pre-computed context |
+| `dockerfile.ts` | `generateDockerfile()`, `generateCustomDockerfile()` — compile Handlebars templates |
 | `entrypoint.ts` | `generateEntrypoint()` — returns embedded entrypoint.sh |
 | `resources.ts` | `SIDECAR_EXEC_STUB`, `SSH_EXEC_SCRIPT` — embedded resource scripts |
 | `index.ts` | Barrel export |
@@ -96,8 +96,9 @@ Static assets live in `src/templates/assets/`:
 
 | File | Purpose |
 |------|---------|
-| `Dockerfile.hbs` | Handlebars template for Dockerfile generation |
-| `entrypoint.sh` | Universal container entrypoint script |
+| `Dockerfile.hbs` | Handlebars template for base Dockerfile generation |
+| `Dockerfile.custom.hbs` | Handlebars template for custom extension Dockerfile |
+| `entrypoint.sh` | Universal container entrypoint script (root preamble for Linux UID remapping + agent-level logic) |
 | `sidecar-exec-stub` | Placeholder sidecar-exec script |
 | `ssh-exec` | SSH backend for tool command routing |
 
@@ -166,6 +167,11 @@ heretic-cli image build --agent all --with-all   # Build all agents with all too
 heretic-cli image build --agent claude --dry-run # Preview Dockerfile without building
 heretic-cli image generate --format dockerfile   # Output Dockerfile to stdout
 heretic-cli image generate --format entrypoint   # Output entrypoint.sh to stdout
+heretic-cli image customize                      # Generate .heretic/Dockerfile.custom
+heretic-cli image customize --global             # Generate ~/.heretic/Dockerfile.custom
+heretic-cli image apply                          # Build from auto-detected Dockerfile.custom
+heretic-cli image apply --dry-run                # Print resolved Dockerfile path
+heretic-cli image apply --file ./my.Dockerfile   # Build from explicit path
 ```
 
 ### Profile Structure
@@ -175,8 +181,8 @@ Agent profiles (`~/.heretic/agents/*.yaml`) contain:
 ```yaml
 image: docker-image-name
 runner: docker                  # docker | compose | custom
-agent_type: claude              # claude | aider | copilot-cli | generic
-provider: anthropic             # anthropic | zai | copilot
+agent_type: claude              # claude | copilot-cli | kilocode-cli | generic
+provider: anthropic             # anthropic | thirdparty | copilot | kilocode
 interactive: true
 tty: true
 
@@ -194,6 +200,8 @@ env:
   ANTHROPIC_API_KEY: ${API_KEY_VAR}
 
 claude_settings: ~/.heretic/agent-settings.json
+opencode_settings: ~/.heretic/agent-opencode.json   # Kilocode agents only
+kilocode_mcp_settings: ~/.heretic/agent-kilocode-mcp.json  # Kilocode global MCP
 
 mcp_file: ~/shared/mcp-servers.json  # Optional: load MCP servers from JSON file
 ```
@@ -205,6 +213,7 @@ mcp_file: ~/shared/mcp-servers.json  # Optional: load MCP servers from JSON file
 | `anthropic` (default) | Depends on token type (see below) | Direct Anthropic API |
 | `thirdparty` | `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` | Proxy API (ZAI, Kimi, custom) |
 | `copilot` | `<NAME>_TOKEN`, `GH_COPILOT_TOKEN`, `GITHUB_COPILOT_TOKEN` | Custom API, no Anthropic env vars |
+| `kilocode` | `KILOCODE_API_KEY` + `auth.json` mount | Kilocode agent with API key auth file |
 
 #### Anthropic Token Types
 
@@ -215,17 +224,94 @@ When configuring an Anthropic agent with a token, the type determines which env 
 | **API Key** | `ANTHROPIC_API_KEY: ${SECRET}` | `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_AUTH_KEY` |
 | **OAuth/Subscription** | `CLAUDE_CODE_OAUTH_TOKEN: ${SECRET}`, `ANTHROPIC_AUTH_TOKEN: ""`, `ANTHROPIC_BASE_URL: ""` | Same (empty strings preserved to prevent API fallback) |
 
+#### Kilocode Auth
+
+When `provider: kilocode` and `KILOCODE_API_KEY` is set, the docker-runner creates `kilo-auth.json` in the session directory (if it doesn't already exist) and mounts it to `/home/agent/.local/share/kilo/auth.json`. No Claude settings file is created for kilocode agents.
+
+#### Kilocode OpenCode Settings
+
+Kilocode agents use OpenCode's config format. The `opencode_settings` profile field points to a global `~/.heretic/<agent>-opencode.json` (created by `heretic-cli init`). The docker-runner merges global + local override (`.heretic/cli/opencode-settings.json`) using the same merge strategy as Claude settings, and mounts the result to `~/.config/kilo/opencode.json` in the container. Default settings enable yolo/auto-approve mode (`"permission": "allow"`).
+
+#### Kilocode MCP Settings (Global + Local)
+
+Kilo Code supports two MCP configuration tiers that map directly to Kilo Code's own global/local split:
+
+| Tier | Source | Container path |
+|------|--------|----------------|
+| **Global** | `kilocode_mcp_settings` profile field → `~/.heretic/<agent>-kilocode-mcp.json` | `~/.config/kilo/mcp_settings.json` |
+| **Local** | `mcp` / `mcp_file` in profile → `.heretic/temp/<session>/kilocode-mcp.json` | `/workspace/.kilocode/mcp.json` |
+
+Both files use the `{ "mcpServers": { ... } }` format. The global file is created automatically by `heretic-cli init` with an empty `mcpServers: {}` and populated via `heretic-cli agents mcp <name>`. The local override is auto-detected at `.heretic/cli/kilocode-mcp.json` and merged with the global at runtime.
+
+Kilo Code's precedence rule (project-level overrides global) applies within the container. Heretic's `mcp_override: true` profile flag controls whether to overwrite an existing `.kilocode/mcp.json` already present in the workspace.
+
+**Note**: Kilocode agents do not mount `~/.claude` or seed `.claude.json`. All Kilo Code config is in `~/.config/kilo/` (dir-mounted) and `~/.local/share/kilo/` (auth).
+
 #### Provider Inference
 
-If a profile is missing the `provider` field, the config resolver infers it from `agent_type`:
-- `copilot-cli` → `copilot`
-- all others → `anthropic`
+If a profile is missing the `provider` or `agent_type` field, the config resolver infers them from each other:
+- `provider: copilot` → `agent_type: copilot-cli`
+- `provider: kilocode` → `agent_type: kilocode-cli`
+- `agent_type: copilot-cli` → `provider: copilot`
+- all others → `anthropic` / `claude`
 
 This is critical because **copilot tokens** (`GH_COPILOT_TOKEN`, `GITHUB_COPILOT_TOKEN`) are **only injected into containers with `provider: copilot`**. All other containers receive only `GH_TOKEN` and `GITHUB_TOKEN`.
 
 #### Empty Env Var Handling
 
 The runners filter out env vars with empty string values to avoid overriding container defaults. **Intentionally empty values** set in `config.env` (e.g., `ANTHROPIC_AUTH_TOKEN: ""` for OAuth mode) are preserved. Only accidentally empty values (e.g., failed interpolation) are removed.
+
+### MCP Configuration
+
+MCP servers are stored in agent profiles (`mcp:` array) and written to temp files at runtime, then bind-mounted into the container.
+
+#### Adding MCP servers
+
+```bash
+heretic-cli agents mcp <name>               # Paste JSON via stdin (Ctrl+D to finish)
+heretic-cli agents mcp <name> --file f.json # Read from file
+heretic-cli agents mcp <name> --local       # Apply to local project override only
+```
+
+Accepted JSON formats (auto-detected):
+- `{ "mcpServers": { ... } }` — Claude Code / Copilot CLI format
+- `{ "servers": { ... } }` — VS Code format
+- `{ "name": { "command": ... } }` — bare server map
+
+Servers are merged by name into the profile (existing entries are replaced, new ones appended).
+
+#### File paths per agent type
+
+| Agent type | Workspace file checked | Container mount path |
+|---|---|---|
+| `claude` / `generic` | `.mcp.json` | `/workspace/.mcp.json` |
+| `copilot-cli` | `.copilot/mcp-config.json` | `/root/.copilot/mcp-config.json`, `/home/agent/.copilot/mcp-config.json` |
+| `kilocode-cli` | `.kilocode/mcp.json` | `/workspace/.kilocode/mcp.json` |
+
+If the workspace file already exists the runner skips writing (preserving the user's local config), unless `mcp_override: true` is set in the profile.
+
+#### Format adaptation (`writeMcpFile`)
+
+`src/runners/mcp-helper.ts` adapts the JSON to match each agent's expected format:
+
+| Target agent | Fields written | Rule |
+|---|---|---|
+| `claude` / `generic` | `command`, `args`, `env` | Clean format — no extra fields |
+| `copilot-cli` | + `type: "stdio"`, `tools: ["*"]` | Always injected |
+| `kilocode-cli` | + `alwaysAllow`, `disabled` (if set) | Preserve `alwaysAllow` if present (kilocode-origin JSON); inject `["*"]` if absent (adapted from another format) |
+
+`convertServersMap` preserves only `alwaysAllow` and `disabled` at parse time; all other agent-specific fields are stripped.
+
+#### Kilocode two-tier MCP
+
+Kilo Code uses two separate MCP config files that map to its own global/local split:
+
+| Tier | Heretic source | Container path |
+|---|---|---|
+| **Global** | `kilocode_mcp_settings` → `~/.heretic/<agent>-kilocode-mcp.json` | `~/.config/kilo/mcp_settings.json` |
+| **Local** | profile `mcp:` / `mcp_file:` → session temp | `/workspace/.kilocode/mcp.json` |
+
+`heretic-cli agents mcp <name>` populates the **local** tier (stored in the profile's `mcp:` array, mounted as `.kilocode/mcp.json`). The global tier is managed via `heretic-cli init`. Project-level overrides global within the container (Kilo Code's own precedence rule).
 
 ### Claude Settings Merge
 
@@ -281,7 +367,16 @@ This applies to all runner types: `docker`, `compose`, and `custom`.
 
 ### Onboarding Seeding
 
-For non-copilot agents (claude, aider, generic), the docker-runner automatically creates `.claude.json` with `{ "hasCompletedOnboarding": true }` in the session directory. This file is bind-mounted to `/home/agent/.claude.json` and `/root/.claude.json` to skip Claude Code's interactive login/onboarding screen.
+For non-copilot agents (claude, generic), the docker-runner automatically creates `.claude.json` with `{ "hasCompletedOnboarding": true }` in the session directory. This file is bind-mounted to `/home/agent/.claude.json` and `/root/.claude.json` to skip Claude Code's interactive login/onboarding screen.
+
+### Linux Permission Handling
+
+On Linux, Docker runs natively (no VM), so bind-mounted files retain their host UID/GID. The entrypoint handles this automatically:
+
+1. **UID/GID remapping**: On Linux, the runners inject `HERETIC_HOST_UID` and `HERETIC_HOST_GID` env vars. The entrypoint (running as root) uses `usermod`/`groupmod` to remap the container's agent user to match the host UID/GID, then drops privileges via `gosu`.
+2. **Docker socket access**: If `/var/run/docker.sock` is mounted (DinD), the entrypoint detects the socket's GID, creates/finds a matching group, and adds the agent user to it.
+3. **macOS/Windows**: No UID/GID vars are injected. Docker Desktop's VM layer handles file ownership transparently. The entrypoint detects it's not running as root (or target UID is 0) and skips remapping.
+4. **Backward compatibility**: Old images without `gosu` still work — the entrypoint detects it's not root and skips the preamble entirely.
 
 ### Container Labels
 
@@ -303,10 +398,19 @@ Every heretic-managed container gets these labels:
 | `~/.heretic/get-*-key.sh` | Secret scripts (Unix) |
 | `~/.heretic/get-*-key.cmd` | Secret scripts (Windows) |
 | `~/.heretic/*-settings.json` | Global Claude Code settings (default includes `"model": "opus"`) |
+| `~/.heretic/*-opencode.json` | Global OpenCode settings (kilocode agents) |
+| `~/.heretic/*-kilocode-mcp.json` | Global Kilocode MCP settings (`kilocode_mcp_settings`) |
+| `.heretic/Dockerfile.custom` | Project-level custom extension Dockerfile |
+| `~/.heretic/Dockerfile.custom` | Global custom extension Dockerfile (fallback) |
 | `.heretic/cli/<profile>.yaml` | Per-profile local overrides |
 | `.heretic/cli/claude-settings.json` | Local Claude settings (auto-merged) |
+| `.heretic/cli/opencode-settings.json` | Local OpenCode settings (auto-merged, kilocode) |
+| `.heretic/cli/kilocode-mcp.json` | Local Kilocode MCP settings (auto-merged with global) |
 | `.heretic/temp/<session>/` | Session-scoped runtime temp files |
-| `.heretic/temp/<session>/.mcp.json` | Generated MCP config |
+| `.heretic/temp/<session>/.mcp.json` | Generated MCP config (claude/generic agents) |
+| `.heretic/temp/<session>/kilocode-local-mcp.json` | Generated local MCP config (kilocode, `/workspace/.kilocode/mcp.json`) |
+| `.heretic/temp/<session>/kilocode-mcp.json` | Generated global MCP temp (merged, written to kilo-config/) |
+| `.heretic/temp/<session>/kilo-config/` | Dir-mounted to `~/.config/kilo/` in container |
 | `.heretic/temp/<session>/.claude.json` | Onboarding seed (`hasCompletedOnboarding: true`) |
 | `.heretic/temp/<session>/settings.json` | Merged Claude settings |
 | `.heretic/temp/<session>/compose.yaml` | Generated compose file (compose runner) |
@@ -400,14 +504,90 @@ The user runs the compiled `heretic-cli` binary, not the dev source. Source chan
 - Cross-compilation targets: `bun-linux-x64`, `bun-linux-arm64`, `bun-darwin-x64`, `bun-darwin-arm64`, `bun-windows-x64`
 - Output goes to `dist/` (gitignored)
 
+## Mnemoria command group
+
+`heretic-cli mnemoria` (alias: `mn`) is the in-tree client for a running Mnemoria memory server. It lives in `src/commands/mnemoria/` and is structured as a thin HTTP client plus Commander-based subcommands.
+
+### Module layout
+
+| File | Purpose |
+|------|---------|
+| `index.ts` | `createMnemoniaCommand()` — wires global options (`--server`, `--profile`, `--palace`, `--json`, `--plain`, `--no-color`, `--ids`) and registers every subcommand |
+| `client.ts` | `MnemoniaClient` — typed wrapper over `fetch()` with retry, timeout, error mapping, token injection |
+| `auth.ts` | Token provider (env → script → stored), refresh flow, PKCE callback server, Device Authorization Grant (RFC 8628), env detection (`selectAuthMethod`) |
+| `config-loader.ts` | Load/save `~/.heretic/mnemoria/config.yaml`, `auth.yaml`, `profiles/<name>.yaml` with env var overrides |
+| `output.ts` | `resolveOutput()`, `renderTable()`, `emit()`, `formatId()`, `formatTimestamp()` — table/json/plain modes |
+| `pagination.ts` | `collectAllPages()`, `pageEnvelope()`, `buildPageRequest()` |
+| `palace-resolver.ts` | Name → UUID resolution with disambiguation via `MnemoniaAmbiguousError` |
+| `context.ts` | `buildContext()`, `runCommand()` — shared setup/cleanup used by every subcommand |
+| `errors.ts` | `MnemoniaError` hierarchy with `exitCode` for CLI exit convention (0/1/2/3/130) |
+| `types.ts` | Every request/response interface |
+| `status.ts`, `config-cmd.ts`, `palace.ts`, `wing.ts`, `room.ts`, `drawer.ts`, `search.ts`, `entity.ts`, `triple.ts`, `graph.ts`, `keyword.ts`, `file.ts`, `ingest.ts` | One file per command or command group |
+
+### Configuration layout
+
+```
+~/.heretic/mnemoria/
+├── config.yaml          # Server URL, defaults, output preferences
+├── auth.yaml            # OAuth tokens (chmod 600, gitignored)
+├── auth-local.yaml      # Container-side writable overlay (when host auth is mounted ro)
+└── profiles/
+    ├── production.yaml
+    ├── staging.yaml
+    └── local.yaml
+```
+
+Config priority (highest wins): CLI flag > env var (`MN_*`) > named profile (`--profile`) > `config.yaml` > built-in defaults.
+
+### Authentication modes
+
+| Mode | When | How |
+|------|------|-----|
+| `oidc` + PKCE | Host dev workstation | Opens browser → 127.0.0.1 callback server → token exchange → `auth.yaml` |
+| `oidc` + PKCE forwarded | Inside container with `MN_AUTH_CALLBACK_PORT` | Binds `0.0.0.0:<port>`; host `docker run -p` forwards |
+| `oidc` + device flow | SSH / headless / any container | RFC 8628 — prints URL + user code, polls token endpoint |
+| `token_script` | Service accounts, CI | `auth.token_script` is executed per-request; stdout is the bearer token |
+| `disabled` | Local noop auth | `auth.mode: disabled` — client sends no `Authorization` header |
+| env var | CI/CD | `MN_ACCESS_TOKEN` takes priority over everything |
+
+The runner **auto-mounts** `~/.heretic/mnemoria/auth.yaml` and `config.yaml` read-only into containers when `mnemoria.forward_auth` / `forward_config` is not disabled in the agent profile. It also sets `MN_CONTAINER=1` so the in-container CLI picks the right auth tier. Add an `auth_port` to the profile's `mnemoria` block to expose a PKCE callback port.
+
+```yaml
+# ~/.heretic/agents/claude.yaml
+mnemoria:
+  forward_auth: true      # mount host ~/.heretic/mnemoria/auth.yaml (default: true)
+  forward_config: true    # mount host ~/.heretic/mnemoria/config.yaml (default: true)
+  auth_port: 19876        # optional: expose port for in-container PKCE callback
+```
+
+### Adding a new mnemoria subcommand
+
+1. Add typed request/response interfaces to `types.ts`.
+2. Add the corresponding method to `MnemoniaClient` in `client.ts`.
+3. Create a new file in `src/commands/mnemoria/` (or extend an existing command group) that exports `create<Name>Command()` — a Commander `Command` whose `.action()` is wrapped with `runCommand(() => extractGlobalFlags(cmd.optsWithGlobals()), async (ctx) => { ... })`.
+4. Register it in `index.ts` via `mn.addCommand(create<Name>Command())`.
+5. Write unit tests in `tests/mnemoria/` — mock `globalThis.fetch` with `spyOn(globalThis, "fetch")` and restore in `afterEach`.
+6. For E2E command tests, use the `TestProfilePathProvider` pattern from `tests/mnemoria/commands.test.ts` — write a config.yaml with low retry settings so network errors don't blow the test timeout, and always restore `globalThis.fetch` in `afterEach`.
+
+### Exit codes
+
+| Code | Meaning |
+|------|---------|
+| 0 | Success |
+| 1 | General error (validation, 4xx, server 5xx) |
+| 2 | Authentication failure (401, expired token, no credentials) |
+| 3 | Connection failure (timeout, network error) |
+| 130 | User cancelled (Ctrl+C or `--force` not passed and confirmation declined) |
+
+The exit code is carried on `MnemoniaError.exitCode`; `runCommand()` reads it and calls `process.exit()` accordingly.
+
 ## Development Guidelines
 
 When modifying agent-related code:
 
-1. **Update `cli/docs/USER_GUIDE.md`** - Document any new commands, options, or behavior changes
-2. **Update `cli/docs/AGENTS.md`** - Keep agent configuration examples current
-3. **Test with `heretic-cli init`** - Ensure the wizard creates valid configurations
-4. **Validate profiles** - Run `heretic-cli agents validate` after changes
+1. **Update `cli/AGENTS.md`** - Keep agent configuration examples current
+2. **Test with `heretic-cli init`** - Ensure the wizard creates valid configurations
+3. **Validate profiles** - Run `heretic-cli agents validate` after changes
 
 ## Important Files
 

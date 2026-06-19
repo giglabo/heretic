@@ -45,6 +45,17 @@ interface AgentListItem {
 }
 
 /**
+ * Read all of stdin until EOF (Ctrl+D / Ctrl+Z)
+ */
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks).toString("utf-8").trim();
+}
+
+/**
  * Format table with aligned columns
  */
 function formatTable(data: AgentListItem[]): string {
@@ -1353,6 +1364,8 @@ export async function mcpAgent(profileName: string, options: McpAgentOptions): P
 
     // Read input JSON
     let parsed: unknown;
+    // Track whether we consumed stdin so we skip the confirm prompt (stdin is exhausted)
+    let stdinConsumed = false;
 
     if (options.file) {
       // Read from file
@@ -1366,16 +1379,11 @@ export async function mcpAgent(profileName: string, options: McpAgentOptions): P
         process.exit(1);
       }
     } else {
-      // Use inquirer.editor() to open $EDITOR for multiline paste
-      const editorAnswer = await inquirer.prompt([
-        {
-          type: "editor",
-          name: "json",
-          message: "Paste MCP server JSON (opens editor):",
-        },
-      ]);
-
-      const raw = editorAnswer.json.trim();
+      // Read multiline JSON from stdin (paste mode)
+      logRaw("Paste MCP server JSON below.");
+      logRaw("When done: press Enter, then Ctrl+D (macOS/Linux) or Ctrl+Z + Enter (Windows).\n");
+      const raw = await readStdin();
+      stdinConsumed = true;
       if (!raw) {
         logger.error("No input provided");
         process.exit(1);
@@ -1392,7 +1400,7 @@ export async function mcpAgent(profileName: string, options: McpAgentOptions): P
     }
 
     // Parse MCP servers from JSON
-    const newServers = parseMcpJson(parsed, options.file || "editor input");
+    const newServers = parseMcpJson(parsed, options.file || "pasted input");
 
     if (newServers.length === 0) {
       logRaw("No MCP servers found in the input.");
@@ -1402,23 +1410,32 @@ export async function mcpAgent(profileName: string, options: McpAgentOptions): P
     // Show preview
     logRaw("\n=== MCP Servers Found ===\n");
     for (const server of newServers) {
-      const argsSummary = server.args ? server.args.join(" ") : "";
-      logRaw(`  ${server.name}: ${server.command} ${argsSummary}`.trimEnd());
+      const serverSummary =
+        server.type === "http"
+          ? server.url || ""
+          : `${server.command || ""} ${server.args ? server.args.join(" ") : ""}`;
+      logRaw(`  ${server.name}: ${serverSummary}`.trimEnd());
     }
 
-    // Confirm
-    const confirmAnswer = await inquirer.prompt([
-      {
-        type: "confirm",
-        name: "confirm",
-        message: `\nMerge ${newServers.length} server(s) into ${options.local ? "local override" : `profile '${profileName}'`}?`,
-        default: true,
-      },
-    ]);
+    // Confirm — skip when stdin was consumed (it's exhausted; user already committed)
+    if (!stdinConsumed) {
+      const confirmAnswer = await inquirer.prompt([
+        {
+          type: "confirm",
+          name: "confirm",
+          message: `\nMerge ${newServers.length} server(s) into ${options.local ? "local override" : `profile '${profileName}'`}?`,
+          default: true,
+        },
+      ]);
 
-    if (!confirmAnswer.confirm) {
-      logRaw("Cancelled.");
-      return;
+      if (!confirmAnswer.confirm) {
+        logRaw("Cancelled.");
+        return;
+      }
+    } else {
+      logRaw(
+        `\nMerging ${newServers.length} server(s) into ${options.local ? "local override" : `profile '${profileName}'`}...`
+      );
     }
 
     if (options.local) {

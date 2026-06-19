@@ -13,19 +13,26 @@ export type RunnerType = "docker" | "compose" | "custom";
 /**
  * Agent type - determines agent-specific behavior like MCP mount paths
  */
-export type AgentType = "claude" | "aider" | "copilot-cli" | "generic";
+export type AgentType = "claude" | "copilot-cli" | "kilocode-cli" | "generic";
 
 /**
  * Provider type - determines API provider behavior and env var handling
  */
-export type ProviderType = "anthropic" | "thirdparty" | "copilot";
+export type ProviderType = "anthropic" | "thirdparty" | "copilot" | "kilocode";
 
 /**
  * Derive agent_type from provider type.
- * Copilot provider maps to copilot-cli agent; all others default to claude.
+ * Copilot provider maps to copilot-cli agent; kilocode maps to kilocode-cli; others default to claude.
  */
 export function agentTypeFromProvider(provider: ProviderType): AgentType {
-  return provider === "copilot" ? "copilot-cli" : "claude";
+  switch (provider) {
+    case "copilot":
+      return "copilot-cli";
+    case "kilocode":
+      return "kilocode-cli";
+    default:
+      return "claude";
+  }
 }
 
 /**
@@ -105,17 +112,43 @@ export interface SshConfig {
 }
 
 /**
+ * MCP server transport type
+ */
+export type McpTransportType = "stdio" | "http";
+
+/**
  * MCP server configuration
+ *
+ * Supports two transport types:
+ * - **stdio** (default): requires `command`, optionally `args`
+ * - **http**: requires `url`, optionally `headers`
  */
 export interface McpServer {
   /** Server name (used as key in .mcp.json) */
   name: string;
-  /** Command to start the MCP server */
-  command: string;
-  /** Arguments to pass to the command */
+  /** Transport type (default: "stdio") */
+  type?: McpTransportType;
+  /** Command to start the MCP server (required for stdio) */
+  command?: string;
+  /** Arguments to pass to the command (stdio only) */
   args?: string[];
+  /** URL of the MCP server (required for http) */
+  url?: string;
+  /** HTTP headers for the MCP server (http only) */
+  headers?: Record<string, string>;
   /** Environment variables for the server */
   env?: Record<string, string>;
+  /**
+   * Tools to auto-approve (Kilo Code field).
+   * Preserved through parse→store→write so kilocode-origin format is detected in writeMcpFile.
+   * When writing for kilocode-cli: if absent, defaults to ["*"].
+   */
+  alwaysAllow?: string[];
+  /**
+   * Disable this server (Kilo Code field).
+   * Preserved through parse→store→write for kilocode round-trips.
+   */
+  disabled?: boolean;
 }
 
 /**
@@ -167,6 +200,21 @@ export interface AgentProfileExtra {
 }
 
 /**
+ * Mnemoria memory-server integration options for an agent profile.
+ * When the heretic runner starts a container, it uses these fields to decide
+ * whether to mount host Mnemoria auth/config and expose an in-container PKCE
+ * callback port.
+ */
+export interface MnemoniaAgentConfig {
+  /** Auto-mount host ~/.heretic/mnemoria/auth.yaml into the container (default: true) */
+  forward_auth?: boolean;
+  /** Auto-mount host ~/.heretic/mnemoria/config.yaml into the container (default: true) */
+  forward_config?: boolean;
+  /** Expose this port for in-container PKCE callback (Tier 2 auth). Also set MN_AUTH_CALLBACK_PORT env var. */
+  auth_port?: number;
+}
+
+/**
  * Complete agent profile (stored in ~/.heretic/agents/*.yaml)
  */
 export interface AgentProfile {
@@ -210,12 +258,18 @@ export interface AgentProfile {
   secrets?: SecretsConfig;
   /** Path to Claude Code settings.json file to mount into container */
   claude_settings?: string;
+  /** Path to OpenCode settings (opencode.json) file to mount into container (kilocode agents) */
+  opencode_settings?: string;
+  /** Path to Kilocode global MCP settings JSON file (mcp_settings.json mounted to ~/.config/kilo/) */
+  kilocode_mcp_settings?: string;
   /** Profile name (derived from filename) */
   name?: string;
   /** Human-readable description */
   description?: string;
   /** Whether this profile is enabled */
   enabled?: boolean;
+  /** Mnemoria memory server integration options */
+  mnemoria?: MnemoniaAgentConfig;
 }
 
 /**
@@ -276,6 +330,12 @@ export interface ResolvedAgentConfig {
   secrets?: Record<string, string>;
   /** Path to Claude Code settings.json file to mount into container */
   claudeSettings?: string;
+  /** Path to OpenCode settings (opencode.json) file to mount into container (kilocode agents) */
+  opencodeSettings?: string;
+  /** Path to Kilocode global MCP settings JSON file (mcp_settings.json mounted to ~/.config/kilo/) */
+  kilocodeMcpSettings?: string;
+  /** Mnemoria memory server integration options */
+  mnemoria?: MnemoniaAgentConfig;
 }
 
 /**

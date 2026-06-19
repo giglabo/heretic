@@ -2,7 +2,7 @@
 
 Complete guide for using the Heretic Agent images locally with Docker Compose.
 
-Supports multiple agent types: **Claude**, **Copilot**, **OpenCode**, and **Gemini**.
+Supports multiple agent types: **Claude**, **Copilot**, **OpenCode**, **Gemini**, and **Kilocode**.
 
 ## Table of Contents
 
@@ -14,17 +14,18 @@ Supports multiple agent types: **Claude**, **Copilot**, **OpenCode**, and **Gemi
    - [Python Version Control](#python-version-control)
    - [Multiple Agent Builds](#multiple-agent-builds)
    - [Multi-Architecture Build](#multi-architecture-build)
-4. [Docker Compose Setups](#docker-compose-setups)
+4. [Customizing Images](#customizing-images)
+5. [Docker Compose Setups](#docker-compose-setups)
    - [Basic Setup (No DinD)](#basic-setup-no-dind)
    - [Combined Agent Image](#combined-agent-image)
    - [With Docker-in-Docker (DooD)](#with-docker-in-docker-dood)
    - [With Sidecars](#with-sidecars)
    - [With SSH Backend](#with-ssh-backend)
    - [Multi-Agent Setup](#multi-agent-setup)
-5. [Environment Variables](#environment-variables)
-6. [Usage Examples](#usage-examples)
-7. [Included Tools](#included-tools)
-8. [Troubleshooting](#troubleshooting)
+6. [Environment Variables](#environment-variables)
+7. [Usage Examples](#usage-examples)
+8. [Included Tools](#included-tools)
+9. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -84,6 +85,9 @@ docker run -it --rm \
 
 # Build OpenCode agent
 ./build-heretic-agent --agent opencode --name opencode-local
+
+# Build Kilocode agent
+./build-heretic-agent --agent kilocode --name kilocode-local
 ```
 
 ---
@@ -96,6 +100,7 @@ docker run -it --rm \
 | **Copilot** | `@github/copilot` | GitHub Copilot CLI | `GITHUB_TOKEN` |
 | **OpenCode** | `opencode-ai` | OpenCode assistant | `ANTHROPIC_API_KEY` |
 | **Gemini** | `@google/gemini-cli` + `mcp-remote` | Google Gemini assistant | `GOOGLE_API_KEY` |
+| **Kilocode** | `@kilocode/cli` | Kilocode assistant | Provider-dependent |
 
 **Build Options:**
 - **Separate images** (default): Each agent gets its own image (e.g., `heretic-agent-copilot:latest`)
@@ -131,6 +136,11 @@ docker run -it --rm \
 #### Gemini
 - **Settings**: Environment variables only
 - **Env vars**: `GOOGLE_API_KEY`, `GITHUB_TOKEN`
+
+#### Kilocode
+- **Settings**: `~/.kilocode/settings.json`
+- **Config source**: `${HERETIC_DIR}/.heretic/kilocode-settings.json`
+- **Env vars**: Provider-dependent, `GITHUB_TOKEN`
 
 ---
 
@@ -281,6 +291,9 @@ Control Java version with `--java-version` flag (default: 21).
 # Java 21 (default)
 ./build-heretic-agent --java-version 21
 
+# Java 25 LTS
+./build-heretic-agent --java-version 25
+
 # Java 17 LTS
 ./build-heretic-agent --java-version 17
 
@@ -354,10 +367,11 @@ You can specify multiple tool versions in one build:
 ./build-heretic-agent --agent copilot --agent gemini
 # Creates: heretic-agent-copilot:latest, heretic-agent-gemini:latest
 
-# Build all agent types (creates 4 images)
+# Build all agent types (creates 5 images)
 ./build-heretic-agent --agent all --with-python
 # Creates: heretic-agent:latest, heretic-agent-copilot:latest,
-#          heretic-agent-opencode:latest, heretic-agent-gemini:latest
+#          heretic-agent-opencode:latest, heretic-agent-gemini:latest,
+#          heretic-agent-kilocode:latest
 
 # Build multiple with all tools (creates 2 images)
 ./build-heretic-agent --agent claude --agent copilot --with-all
@@ -373,7 +387,7 @@ You can specify multiple tool versions in one build:
 
 # Build all agents in ONE image
 ./build-heretic-agent --agent all --combined --with-python
-# Creates: heretic-agent:latest (contains all 4 agent CLIs)
+# Creates: heretic-agent:latest (contains all 5 agent CLIs)
 ```
 
 ### Multi-Architecture Build
@@ -519,6 +533,22 @@ $ docker run hello-world
 ```
 
 **Security Note:** Mounting the Docker socket gives the container full access to the host Docker daemon. Only use this for trusted workloads.
+
+### Linux Permission Handling
+
+On Linux, Docker runs natively without a VM, so bind-mounted files retain their host UID/GID. The Heretic agent image handles this automatically:
+
+- The entrypoint starts as root, remaps the container's `agent` user UID/GID to match the host user, then drops privileges via `gosu`
+- For DinD (Docker socket), the entrypoint detects the socket's group and adds the agent user to it
+- On macOS and Windows, Docker Desktop's VM layer handles file ownership, so no remapping is needed
+
+When using `heretic-cli run`, this is fully automatic. For manual Docker Compose setups on Linux, pass `HERETIC_HOST_UID` and `HERETIC_HOST_GID`:
+
+```yaml
+environment:
+  - HERETIC_HOST_UID=1001   # Your host UID (run `id -u`)
+  - HERETIC_HOST_GID=1001   # Your host GID (run `id -g`)
+```
 
 ### With Sidecars
 
@@ -679,6 +709,19 @@ services:
       - ./opencode.json:/home/agent/.config/opencode/config.json:ro
     working_dir: /workspace
     command: /bin/bash
+
+  kilocode:
+    image: heretic-agent-kilocode:latest
+    container_name: kilocode-agent
+    stdin_open: true
+    tty: true
+    environment:
+      - AGENT_TYPE=kilocode
+      - GITHUB_TOKEN=${GITHUB_TOKEN}
+    volumes:
+      - ./workspace:/workspace
+    working_dir: /workspace
+    command: /bin/bash
 ```
 
 Usage:
@@ -691,6 +734,7 @@ docker exec -it claude-agent /bin/bash
 docker exec -it copilot-agent /bin/bash
 docker exec -it gemini-agent /bin/bash
 docker exec -it opencode-agent /bin/bash
+docker exec -it kilocode-agent /bin/bash
 ```
 
 ### Complete Production Setup
@@ -784,7 +828,7 @@ docker compose --profile agent --profile mcp --profile sidecars up -d
 
 | Variable | Description | Example |
 |----------|-------------|---------|
-| `AGENT_TYPE` | Agent type identifier | `claude`, `copilot`, `opencode`, `gemini` |
+| `AGENT_TYPE` | Agent type identifier | `claude`, `copilot`, `opencode`, `gemini`, `kilocode` |
 
 ### Optional
 
@@ -1025,7 +1069,7 @@ These tools are included in **all** Heretic Agent images by default:
 
 | Tool | Description | Version Control |
 |------|-------------|-----------------|
-| **java** | Java (Eclipse Temurin) | `--java-version 11\|17\|21` (default: 21) |
+| **java** | Java (Eclipse Temurin) | `--java-version 11\|17\|21\|25` (default: 21) |
 | **mvn** | Maven build tool | 3.9.6 (fixed) |
 | **gradle** | Gradle build tool | 8.5 (fixed) |
 
@@ -1079,6 +1123,104 @@ This ensures proper handling of Unicode characters in terminal output and file o
 
 ---
 
+## Customizing Images
+
+Extend a base heretic agent image with project-specific tools (e.g., pinned `pnpm` version, Python packages, custom configs) without modifying the base image template.
+
+### Workflow
+
+```bash
+# 1. Generate a custom extension Dockerfile
+heretic-cli image customize
+
+# 2. Edit .heretic/Dockerfile.custom to add your customizations
+#    (uncomment examples, add your own RUN/COPY instructions)
+
+# 3. Build the custom image
+heretic-cli image apply
+```
+
+### `heretic-cli image customize`
+
+Generates a well-commented `Dockerfile.custom` with root and agent user sections, inline examples, and build instructions.
+
+```bash
+heretic-cli image customize [options]
+  --base <image>       Base image (default: heretic-agent:latest)
+  --output <path>      Output path (default: .heretic/Dockerfile.custom)
+  --global             Write to ~/.heretic/Dockerfile.custom instead
+  --agent-user <user>  Agent username for USER directive (default: agent)
+```
+
+Examples:
+
+```bash
+# Default: creates .heretic/Dockerfile.custom
+heretic-cli image customize
+
+# Global custom Dockerfile (shared across projects)
+heretic-cli image customize --global
+
+# Custom base image and output path
+heretic-cli image customize --base heretic-agent:v2 --output ./my.Dockerfile
+```
+
+### `heretic-cli image apply`
+
+Builds an image from a `Dockerfile.custom`, searching for it automatically or accepting an explicit path.
+
+```bash
+heretic-cli image apply [options]
+  --file <path>        Path to custom Dockerfile (auto-detected if omitted)
+  --base <image>       Override BASE_IMAGE build arg
+  -n, --name <name>    Output image name (default: heretic-agent-custom)
+  -t, --tag <tag>      Image tag (default: latest)
+  -r, --registry <reg> Registry prefix
+  -p, --push           Push after build
+  --no-cache           Build without Docker cache
+  --dry-run            Print resolved Dockerfile path and exit
+  -a, --arch <arch>    Architecture: amd64, arm64, or both
+```
+
+**Auto-detection order** (when `--file` is not specified):
+1. `.heretic/Dockerfile.custom` (project-level)
+2. `~/.heretic/Dockerfile.custom` (global fallback)
+3. Error with suggestion to run `heretic-cli image customize`
+
+Examples:
+
+```bash
+# Build using auto-detected Dockerfile.custom
+heretic-cli image apply
+
+# Build with custom name and tag
+heretic-cli image apply --name my-agent --tag v1
+
+# Build from explicit file
+heretic-cli image apply --file ./my.Dockerfile
+
+# Preview which Dockerfile would be used
+heretic-cli image apply --dry-run
+
+# Override the base image at build time
+heretic-cli image apply --base heretic-agent:v2
+```
+
+### Example: Pin pnpm version
+
+```bash
+# Generate the custom Dockerfile
+heretic-cli image customize
+
+# Edit .heretic/Dockerfile.custom — uncomment and modify:
+#   RUN corepack install -g pnpm@10.29.2
+
+# Build the custom image
+heretic-cli image apply --name my-project-agent
+```
+
+---
+
 ## Troubleshooting
 
 ### Container Exits Immediately
@@ -1098,7 +1240,7 @@ docker run -it --rm heretic-agent:latest /bin/bash
 docker exec claude-agent env | grep AGENT_TYPE
 
 # Check which CLI is available
-docker exec claude-agent bash -c "command -v claude || command -v copilot || command -v gemini || command -v opencode"
+docker exec claude-agent bash -c "command -v claude || command -v copilot || command -v gemini || command -v opencode || command -v kilocode"
 ```
 
 ### Permission Denied on Workspace
@@ -1282,6 +1424,7 @@ docker run --rm agent:latest vim --version
 6. **Agent-specific settings**: Each agent type has different configuration requirements:
    - **Claude**: Mount `claude-settings.json` to configure permissions
    - **OpenCode**: Mount `opencode.json` for configuration
+   - **Kilocode**: Mount `kilocode-settings.json` for configuration
    - **Copilot/Gemini**: Use environment variables only
 
 7. **Settings file examples**:
@@ -1313,6 +1456,7 @@ docker run --rm agent:latest vim --version
     - Copilot for code suggestions
     - Gemini for documentation
     - OpenCode for general tasks
+    - Kilocode for multi-provider coding tasks
 
 12. **BUILD_SIDECARS runtime configuration**: Always set `BUILD_SIDECARS` at runtime (via `-e` or docker-compose), never bake it into the image. This keeps images portable across environments.
 
@@ -1336,7 +1480,7 @@ Approximate image sizes for different configurations:
 | Minimal | node:22-bookworm-slim | GitHub CLI only | Claude | ~450MB |
 | Standard | ubuntu:22.04 | Python 3.13, Node, Docker CLI, GitHub CLI | Claude | ~1.2GB |
 | Combined | ubuntu:22.04 | Python 3.13, Node, Docker CLI, GitHub CLI | Claude + Copilot | ~1.5GB |
-| Fat | ubuntu:22.04 | All tools | All 4 agents | ~2.0GB |
+| Fat | ubuntu:22.04 | All tools | All 5 agents | ~2.0GB |
 
 **Optimization Tips:**
 - Use `node:*-slim` or `debian:*-slim` base images for smaller size
