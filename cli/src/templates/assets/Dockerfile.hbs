@@ -182,6 +182,18 @@ RUN curl -fsSL "https://services.gradle.org/distributions/gradle-8.5-bin.zip" -o
     && ln -sf /opt/gradle-8.5/bin/gradle /usr/local/bin/gradle
 
 {{/if}}
+{{#if withCpp}}
+# Install C/C++ toolchain (above-seam set: C compiler + linker + pkg-config).
+# build-essential pulls in gcc, g++, make, binutils (ld) and libc-dev — enough
+# for rustc to link build-scripts (serde/thiserror) and any C-FFI crates.
+# Deliberately NOT installed: cmake, libclang-dev, CUDA/Metal SDK, webkit2gtk/gtk
+# (those are below-seam / host-deferred and only bloat the image).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+{{/if}}
 {{#if withRust}}
 # Install Rust {{{rustVersion}}}
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain {{{rustVersion}}}

@@ -90,6 +90,26 @@ describe("generateDockerfile", () => {
     expect(df).toContain("Copy Rust installation for agent user");
   });
 
+  it("includes the C/C++ toolchain when withCpp is true", () => {
+    const config = { ...defaultImageBuildConfig(), withCpp: true };
+    const df = generateDockerfile(config, "claude", false);
+    expect(df).toContain("build-essential");
+    expect(df).toContain("pkg-config");
+  });
+
+  it("auto-includes the C/C++ toolchain when withRust is true (linker prerequisite)", () => {
+    const config = { ...defaultImageBuildConfig(), withRust: true, withCpp: false };
+    const df = generateDockerfile(config, "claude", false);
+    expect(df).toContain("build-essential");
+    expect(df).toContain("pkg-config");
+  });
+
+  it("omits the C/C++ toolchain when neither withCpp nor withRust is set", () => {
+    const config = { ...defaultImageBuildConfig() };
+    const df = generateDockerfile(config, "claude", false);
+    expect(df).not.toContain("build-essential");
+  });
+
   it("includes Docker CLI when withDocker is true", () => {
     const config = { ...defaultImageBuildConfig(), withDocker: true };
     const df = generateDockerfile(config, "claude", false);

@@ -41,6 +41,7 @@ describe("image command registration", () => {
     expect(optionNames).toContain("--with-go");
     expect(optionNames).toContain("--with-java");
     expect(optionNames).toContain("--with-rust");
+    expect(optionNames).toContain("--with-cpp");
     expect(optionNames).toContain("--with-docker");
     expect(optionNames).toContain("--with-all");
   });

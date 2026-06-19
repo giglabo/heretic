@@ -54,7 +54,7 @@ heretic-cli image build \
 
 - `--agent all` — all agent CLIs (claude, copilot, opencode, gemini, kilocode)
 - `--combined` — single image; select the agent at runtime via `AGENT_TYPE`
-- `--with-rust` / `--with-python` — add Rust (`stable`) and Python (`3.13`) toolchains; pin with `--rust-version` / `--python-version`
+- `--with-rust` / `--with-python` — add Rust (`stable`) and Python (`3.13`) toolchains; pin with `--rust-version` / `--python-version`. `--with-rust` auto-enables the C/C++ toolchain (`--with-cpp`: `build-essential` + `pkg-config`) so `rustc` can link its build-scripts
 
 Add `--dry-run` to print the generated Dockerfile without building. Run a specific agent from the combined image:
 

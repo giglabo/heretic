@@ -38,6 +38,7 @@ export interface ImageBuildConfig {
   javaVersion: string;
   withRust: boolean;
   rustVersion: string;
+  withCpp: boolean;
   withDocker: boolean;
   withGithubCli: boolean;
   agentUser: string;
@@ -67,6 +68,7 @@ export function defaultImageBuildConfig(): ImageBuildConfig {
     javaVersion: "21",
     withRust: false,
     rustVersion: "stable",
+    withCpp: false,
     withDocker: false,
     withGithubCli: true,
     agentUser: "agent",

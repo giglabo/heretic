@@ -137,6 +137,10 @@ export function generateDockerfile(
     javaVersion: normalizeVersion(config.javaVersion, 1),
     withRust: config.withRust,
     rustVersion: config.rustVersion,
+    // Rust links build scripts (serde/thiserror) with the system C toolchain,
+    // so any Rust image needs build-essential + pkg-config even if --with-cpp
+    // was not passed explicitly.
+    withCpp: config.withCpp || config.withRust,
     withDocker: config.withDocker,
     withGithubCli: config.withGithubCli,
     combinedMode,

@@ -1086,6 +1086,24 @@ These tools are included in **all** Heretic Agent images by default:
 
 **Default Rust version**: stable
 
+**Note:** `--with-rust` automatically enables the C/C++ toolchain below — `rustc`
+links its build-scripts (e.g. `serde`/`thiserror`) and any C-FFI crates with the
+system C compiler and linker, which rustup does not provide.
+
+### C/C++ Toolchain (with `--with-cpp`, auto-enabled by `--with-rust`)
+
+| Tool | Description |
+|------|-------------|
+| **gcc / g++** | C / C++ compilers (from `build-essential`) |
+| **make** | Build automation |
+| **ld / binutils** | System linker |
+| **libc-dev** | C standard library headers |
+| **pkg-config** | Library metadata helper for build scripts |
+
+This is the minimal "above-seam" set: enough for Rust build-scripts and C-FFI
+crates to link. Deliberately **not** installed (below-seam / host-deferred,
+only bloat the image): `cmake`, `libclang-dev`, CUDA/Metal SDK, `webkit2gtk`/`gtk`.
+
 ### Docker Tools (with `--with-docker`)
 
 | Tool | Description |

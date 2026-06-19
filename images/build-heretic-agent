@@ -61,6 +61,7 @@ WITH_JAVA="false"
 JAVA_VERSION="21"      # Default to Java 21, or specify "17", "11", etc.
 WITH_RUST="false"
 RUST_VERSION="stable"  # Default to stable, or specify "nightly", "beta", "1.75", etc.
+WITH_CPP="false"       # C/C++ toolchain (build-essential + pkg-config); auto-enabled by Rust
 WITH_DOCKER="false"    # Docker CLI for DinD/DooD
 WITH_GITHUB_CLI="true" # gh CLI is almost always needed
 
@@ -128,6 +129,8 @@ TOOL OPTIONS (all disabled by default):
                             (default version: stable)
     --rust-version VER      Specify Rust version: stable, nightly, beta, 1.75 (default: stable)
                             Automatically enables --with-rust
+    --with-cpp              Include C/C++ toolchain (build-essential + pkg-config)
+                            Auto-enabled by --with-rust (rustc needs a C linker)
     --with-docker           Include Docker CLI (for Docker socket mount / DinD)
     --with-github-cli       Include GitHub CLI (gh) - enabled by default
 
@@ -283,6 +286,10 @@ while [[ $# -gt 0 ]]; do
             WITH_RUST="true"  # Automatically enable Rust
             shift 2
             ;;
+        --with-cpp)
+            WITH_CPP="true"
+            shift
+            ;;
         --with-docker)
             WITH_DOCKER="true"
             shift
@@ -330,8 +337,15 @@ if [[ "$WITH_ALL" == "true" ]]; then
     WITH_GO="true"
     WITH_JAVA="true"
     WITH_RUST="true"
+    WITH_CPP="true"
     WITH_DOCKER="true"
     WITH_GITHUB_CLI="true"
+fi
+
+# Rust links its build-scripts with the system C toolchain, so any Rust image
+# needs build-essential + pkg-config even when --with-cpp was not passed.
+if [[ "$WITH_RUST" == "true" ]]; then
+    WITH_CPP="true"
 fi
 
 # Default to claude if no agents specified
@@ -584,6 +598,21 @@ RUN curl -fsSL "https://services.gradle.org/distributions/gradle-8.5-bin.zip" -o
     && unzip -q /tmp/gradle.zip -d /opt \\
     && rm /tmp/gradle.zip \\
     && ln -sf /opt/gradle-8.5/bin/gradle /usr/local/bin/gradle
+
+EOF
+    fi
+
+    # C/C++ toolchain (above-seam set: C compiler + linker + pkg-config).
+    # build-essential pulls in gcc, g++, make, binutils (ld) and libc-dev — enough
+    # for rustc to link build-scripts (serde/thiserror) and any C-FFI crates.
+    # Deliberately NOT installed: cmake, libclang-dev, CUDA/Metal SDK, webkit2gtk/gtk.
+    if [[ "$WITH_CPP" == "true" ]]; then
+        cat <<'EOF'
+# Install C/C++ toolchain (build-essential + pkg-config)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    pkg-config \
+    && rm -rf /var/lib/apt/lists/*
 
 EOF
     fi
@@ -1112,6 +1141,7 @@ build_combined_agent() {
     [[ "$WITH_GO" == "true" ]] && echo "  Go:            ${GO_VERSION}" || echo "  Go:            false"
     [[ "$WITH_JAVA" == "true" ]] && echo "  Java:          ${JAVA_VERSION}" || echo "  Java:          false"
     [[ "$WITH_RUST" == "true" ]] && echo "  Rust:          ${RUST_VERSION}" || echo "  Rust:          false"
+    [[ "$WITH_CPP" == "true" ]] && echo "  C/C++:         build-essential, pkg-config" || echo "  C/C++:         false"
     echo "  Docker CLI:    ${WITH_DOCKER}"
     echo "  GitHub CLI:    ${WITH_GITHUB_CLI}"
     echo "Tool backends:   sidecar-exec, ssh-exec (runtime wrappers)"
@@ -1260,6 +1290,7 @@ build_agent() {
     [[ "$WITH_GO" == "true" ]] && echo "  Go:            ${GO_VERSION}" || echo "  Go:            false"
     [[ "$WITH_JAVA" == "true" ]] && echo "  Java:          ${JAVA_VERSION}" || echo "  Java:          false"
     [[ "$WITH_RUST" == "true" ]] && echo "  Rust:          ${RUST_VERSION}" || echo "  Rust:          false"
+    [[ "$WITH_CPP" == "true" ]] && echo "  C/C++:         build-essential, pkg-config" || echo "  C/C++:         false"
     echo "  Docker CLI:    ${WITH_DOCKER}"
     echo "  GitHub CLI:    ${WITH_GITHUB_CLI}"
     echo "Tool backends:   sidecar-exec, ssh-exec (runtime wrappers)"

@@ -122,6 +122,7 @@ function optionsToConfig(options: Record<string, unknown>): ImageBuildConfig {
     config.withGo = true;
     config.withJava = true;
     config.withRust = true;
+    config.withCpp = true;
     config.withDocker = true;
     config.withGithubCli = true;
   }
@@ -150,6 +151,7 @@ function optionsToConfig(options: Record<string, unknown>): ImageBuildConfig {
     config.rustVersion = options.rustVersion as string;
     config.withRust = true;
   }
+  if (options.withCpp) config.withCpp = true;
   if (options.withDocker) config.withDocker = true;
   // --with-github-cli defaults true; allow explicit --no-github-cli
   if (options.githubCli === false) config.withGithubCli = false;
@@ -194,6 +196,9 @@ function printConfig(
   logRaw(`  Go:             ${config.withGo ? config.goVersion : "false"}`);
   logRaw(`  Java:           ${config.withJava ? config.javaVersion : "false"}`);
   logRaw(`  Rust:           ${config.withRust ? config.rustVersion : "false"}`);
+  logRaw(
+    `  C/C++ toolchain: ${config.withCpp || config.withRust ? "build-essential, pkg-config" : "false"}`
+  );
   logRaw(`  Docker CLI:     ${config.withDocker}`);
   logRaw(`  GitHub CLI:     ${config.withGithubCli}`);
   logRaw("  Tool backends:  sidecar-exec, ssh-exec (runtime wrappers)");
@@ -575,8 +580,12 @@ function addSharedOptions(cmd: Command): Command {
     .option("--go-version <ver>", "Go version (default: 1.23.4)")
     .option("--with-java", "Include Java (Eclipse Temurin), Maven, Gradle")
     .option("--java-version <ver>", "Java version: 11, 17, 21, 25 (default: 21)")
-    .option("--with-rust", "Include Rust, Cargo")
+    .option("--with-rust", "Include Rust, Cargo (auto-enables --with-cpp)")
     .option("--rust-version <ver>", "Rust version: stable, nightly, beta (default: stable)")
+    .option(
+      "--with-cpp",
+      "Include C/C++ toolchain (build-essential + pkg-config; auto-enabled by --with-rust)"
+    )
     .option("--with-docker", "Include Docker CLI (for DinD/DooD)")
     .option("--with-github-cli", "Include GitHub CLI (gh) — enabled by default")
     .option("--no-github-cli", "Exclude GitHub CLI")
