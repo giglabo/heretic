@@ -98,6 +98,10 @@ For non-copilot agents, the docker-runner seeds `.claude.json` with `{ "hasCompl
 
 On Linux, the entrypoint starts as root and automatically remaps the container agent user's UID/GID to match the host via `HERETIC_HOST_UID`/`HERETIC_HOST_GID` env vars (injected by the runners on `process.platform === "linux"`). It also fixes Docker socket group membership for DinD, then drops privileges via `gosu`. On macOS/Windows (Docker Desktop), no remapping occurs.
 
+### Running as Root
+
+Set `extra.run_as_root: true` on a profile (or pass `--root` to `heretic-cli run <agent>` for a one-off override) to keep the container running as root rather than dropping to the agent user. The `--root` flag only applies when explicitly passed, so it never clobbers a profile's value. The runners force `User: root`, inject `HERETIC_RUN_AS_ROOT=1`, and **bind-mount the current (binary-embedded) `entrypoint.sh` over the image's baked `/opt/heretic/entrypoint.sh`** so the flag works without rebuilding the image. The entrypoint still runs its root preamble (UID/GID remap + Docker socket fix), then exports `HOME=/home/agent` and continues as root instead of `exec gosu`. HOME stays `/home/agent` so all bind-mounted config (claude settings, `.claude.json`, auth, ssh keys, kilo config) keeps resolving. (Note: `docker exec` into the container shows `HOME=/root` because it's a fresh login that doesn't inherit the entrypoint's exported env — the actual session shell, PID 1, has `HOME=/home/agent`.)
+
 ### Kilocode Auth
 
 For `provider: kilocode` agents, the docker-runner creates `kilo-auth.json` in the session directory (only if it doesn't already exist) containing `{ kilo: { type: "api", key: "<KILOCODE_API_KEY>" } }`. This file is mounted to `/home/agent/.local/share/kilo/auth.json`. No Claude settings file is created for kilocode agents.

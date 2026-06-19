@@ -153,6 +153,22 @@ describe("ComposeRunner", () => {
     expect(runner).toBeDefined();
   });
 
+  test("run_as_root forces root user and sets HERETIC_RUN_AS_ROOT", () => {
+    const config: ResolvedAgentConfig = {
+      ...mockConfig,
+      projectDir: tempProjectDir,
+      extra: {
+        user: "1000:1000",
+        run_as_root: true,
+      },
+    };
+    const runner = new ComposeRunner(config);
+    const yaml = (runner as any).generateComposeYaml() as string;
+
+    expect(yaml).toContain("user: root");
+    expect(yaml).toContain("HERETIC_RUN_AS_ROOT");
+  });
+
   test("should handle command override as array", () => {
     const config: ResolvedAgentConfig = {
       ...mockConfig,

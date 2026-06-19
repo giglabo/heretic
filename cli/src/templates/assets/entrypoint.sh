@@ -87,8 +87,17 @@ if [[ "$(id -u)" == "0" ]] && command -v gosu >/dev/null 2>&1; then
     fix_permissions
     fix_docker_socket
 
-    # Re-exec this script as the agent user
-    exec gosu "$AGENT_USER" "$0" "$@"
+    if [[ -n "${HERETIC_RUN_AS_ROOT:-}" ]]; then
+        # Run as root but reuse the agent user's home directory so all the
+        # bind-mounted config (claude settings, auth, ssh keys, etc.) still
+        # resolves under $HOME. Fall through instead of dropping privileges.
+        export HOME="/home/$AGENT_USER"
+        export USER="root"
+        echo "Running as root (HOME=$HOME)"
+    else
+        # Re-exec this script as the agent user
+        exec gosu "$AGENT_USER" "$0" "$@"
+    fi
 fi
 
 # =============================================================================
