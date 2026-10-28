@@ -229,6 +229,27 @@ export async function buildImage(
 }
 
 /**
+ * Create a container, sending its configuration only as the request body.
+ *
+ * dockerode posts to `/containers/create?` and docker-modem then appends every
+ * option to the URL as a query string, besides sending it as the body: Env
+ * (tokens included), binds and labels end up in any log of request lines, and
+ * Docker Desktop's API proxy logs them all. The Engine API reads only `name`
+ * and `platform` from the query, which is all the docker CLI sends there.
+ */
+export async function createContainer(
+  options: ContainerCreateOptions & { platform?: string },
+  docker?: Docker
+): Promise<Docker.Container> {
+  const client = docker || getDockerClient();
+  const { name, platform, ...body } = options;
+  const query: Record<string, string> = {};
+  if (name) query.name = name;
+  if (platform) query.platform = platform;
+  return client.createContainer({ _query: query, _body: body } as ContainerCreateOptions);
+}
+
+/**
  * Create and start a container
  */
 export async function runContainer(
@@ -236,12 +257,7 @@ export async function runContainer(
   options?: ContainerCreateOptions,
   docker?: Docker
 ): Promise<Docker.Container> {
-  const client = docker || getDockerClient();
-
-  const container = await client.createContainer({
-    Image: imageName,
-    ...options,
-  });
+  const container = await createContainer({ Image: imageName, ...options }, docker);
 
   await container.start();
   return container;

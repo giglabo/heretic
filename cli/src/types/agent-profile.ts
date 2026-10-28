@@ -245,12 +245,15 @@ export interface GitConfig {
 }
 
 /**
- * Secrets configuration - maps env var names to scripts that output the value
+ * Secrets configuration - maps env var names to where the value comes from:
+ * a script that outputs it, `keychain:<service>` (macOS login Keychain),
+ * `$VAR`, or a plain value
  *
  * @example
  * secrets:
  *   ANTHROPIC_API_KEY: "~/.heretic/get-anthropic-key.sh"
  *   ZAI_API_KEY: "~/.heretic/get-secret.sh zai"
+ *   CLAUDE_KEY: "keychain:heretic-claude"
  */
 export type SecretsConfig = Record<string, string>;
 

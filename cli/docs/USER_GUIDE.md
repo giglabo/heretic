@@ -34,7 +34,7 @@ packages you installed and files you changed inside the container survive betwee
 | none | creates it |
 | **running** (or paused) | attaches to it (`Ctrl+P`, `Ctrl+Q` detaches and leaves it running); with `-d` it just reports that it is running |
 | **stopped**, same configuration and image | starts it again and attaches |
-| stopped, but the profile, local override, `run` flags, secrets or image changed | recreates it (logged as a warning) |
+| stopped, but the profile, local override, `run` flags or image changed | recreates it (logged as a warning) |
 
 Pass **`--recreate`** for a fresh container anyway — also over a running session, which is stopped
 and removed first:
@@ -80,6 +80,42 @@ treated as a heretic option.
 
 Manage sessions with `heretic-cli ps` (shows the session), `heretic-cli attach <profile> -s <session>`
 and `heretic-cli stop -s <session>`.
+
+---
+
+## Secrets
+
+Keep tokens out of the profile file. A secret's value can come from:
+
+```yaml
+secrets:
+  CLAUDE_KEY: keychain:heretic-claude        # macOS login Keychain (service name)
+  GITHUB_KEY: ~/.heretic/get-github-key.sh   # a script that prints it
+  ZAI_KEY: $ZAI_TOKEN                        # an environment variable of your shell
+env:
+  CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_KEY}
+```
+
+On macOS `heretic-cli init` puts the token you enter into the Keychain and writes
+`~/.heretic/get-<agent>-key.sh`, which only reads it from there. To store or change one yourself:
+
+```bash
+security add-generic-password -U -s heretic-claude -a heretic -w '<token>'
+```
+
+**How they reach the agent.** Tokens are not put into the container's environment, where
+`docker inspect`, Docker Desktop, anything holding the Docker socket, snapshots and Docker
+Desktop's logs would all see them. Every variable with a credential-like name (`*_TOKEN`,
+`*_API_KEY`, `*_PASSWORD`, `*_SECRET`, …) or holding a secret is written to
+`~/.heretic/run/<container>/` instead. A small loader exports each one to the agent when the
+container starts and deletes the file. A changed token is picked up the next time the container
+starts; the container is not recreated for it.
+
+Not covered:
+- **`docker exec` shells** don't have the tokens: work in the session through `run` / `attach`.
+- **Compose and custom runners** still pass them as environment.
+- **Old snapshots** keep the tokens they were made with. heretic blanks the tokens of new
+  snapshots; remove old ones with `docker rmi heretic-snapshot:<tag>`.
 
 ---
 

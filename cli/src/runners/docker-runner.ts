@@ -14,6 +14,7 @@ import { homedir } from "node:os";
 import type { ResolvedAgentConfig } from "../types/agent-profile";
 import type { Runner, RunResult } from "./types";
 import {
+  createContainer,
   getDockerClient,
   getDindWiring,
   isDockerAvailable,
@@ -46,6 +47,15 @@ import {
 import { SidecarManager, type SidecarWiring } from "./sidecar-manager";
 import { appendBinds, prepareSshBackend } from "./ssh-backend";
 import { ensureNestedMountpoints } from "./mountpoints";
+import {
+  SECRETS_LOADER,
+  SECRETS_MOUNT,
+  removeSecretFiles,
+  secretEnvNames,
+  splitSecretEnv,
+  writeSecretFiles,
+  writeSecretsLoader,
+} from "./secret-files";
 import { loadSettings, resolveToken } from "../utils/settings";
 import { ensureSessionDir, getAgentContainerName } from "../utils/session";
 import { generateEntrypoint } from "../templates";
@@ -69,6 +79,11 @@ function stamp(): string {
   return new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
 }
 
+/** `KEY=value` entries reduced to their names, for logs. */
+function envNames(env: string[] | undefined): string[] | undefined {
+  return env?.map((entry) => entry.split("=", 1)[0]);
+}
+
 /**
  * Docker runner that manages a single container for an agent
  */
@@ -80,6 +95,13 @@ export class DockerRunner implements Runner {
   private sidecarsStarted = false;
   /** The container was created by this run, so a failed run may remove it. */
   private createdThisRun = false;
+  /**
+   * The image's own entrypoint and command, which the secrets loader runs.
+   * Unknown (image not inspected) → secrets go into Env as before.
+   */
+  private imageStart?: { entrypoint: string[]; cmd: string[] };
+  /** Secret values of this run, to blank their keys in snapshots. */
+  private secretValues: string[] = [];
 
   constructor(private config: ResolvedAgentConfig) {
     this.docker = getDockerClient();
@@ -101,6 +123,7 @@ export class DockerRunner implements Runner {
 
       // Check if image exists locally, pull if not
       const imageId = await this.ensureImage();
+      this.imageStart = await this.inspectImageStart();
 
       // Build sidecars (dockerode-native): the agent-side wiring is computed up
       // front so the create options (and their hash) are known before anything
@@ -151,18 +174,27 @@ export class DockerRunner implements Runner {
       // parity equivalent of compose's `depends_on: { condition: service_healthy }`.
       await this.startSidecars();
 
-      logger.debug({ containerOptions, containerName }, "Creating container");
+      logger.debug(
+        {
+          containerOptions: { ...containerOptions, Env: envNames(containerOptions.Env) },
+          containerName,
+        },
+        "Creating container"
+      );
 
       // --recreate: the person asked for a fresh container in place of this one
       if (recreate) await this.removeExistingContainer(containerName);
 
       let container: Docker.Container;
       try {
-        container = await this.docker.createContainer({
-          ...containerOptions,
-          ...(carried ? { Image: carried.snapshot } : {}),
-          name: containerName,
-        });
+        container = await createContainer(
+          {
+            ...containerOptions,
+            ...(carried ? { Image: carried.snapshot } : {}),
+            name: containerName,
+          },
+          this.docker
+        );
       } catch (error) {
         if (carried) await this.undoCarry(carried, containerName);
         throw error;
@@ -204,6 +236,9 @@ export class DockerRunner implements Runner {
       }
       this.containerId = undefined;
       this.createdThisRun = false;
+
+      // Secret files the container may never have read
+      removeSecretFiles(this.generateContainerName());
 
       // Cleanup MCP temp file
       if (this.mcpFilePath) {
@@ -389,6 +424,24 @@ export class DockerRunner implements Runner {
     }
   }
 
+  /**
+   * The image's ENTRYPOINT and CMD. Setting a container's Entrypoint makes
+   * Docker drop the image's CMD, so both are needed to put the secrets loader
+   * in front of them.
+   */
+  private async inspectImageStart(): Promise<{ entrypoint: string[]; cmd: string[] } | undefined> {
+    try {
+      const info = await this.docker.getImage(this.config.image).inspect();
+      if (!info.Config) return undefined;
+      const words = (value: string | string[] | null | undefined): string[] =>
+        Array.isArray(value) ? value : value ? [value] : [];
+      return { entrypoint: words(info.Config.Entrypoint), cmd: words(info.Config.Cmd) };
+    } catch (error) {
+      logger.debug({ error, image: this.config.image }, "Could not inspect the image");
+      return undefined;
+    }
+  }
+
   /** Bring up the build sidecars once per run (no-op without sidecars). */
   private async startSidecars(): Promise<void> {
     if (this.sidecarManager && !this.sidecarsStarted) {
@@ -506,6 +559,7 @@ export class DockerRunner implements Runner {
         tag,
         pause: false,
         comment: `heretic: ${containerName} carried over (${reason})`,
+        ...(await this.blankSecretsInSnapshot(old)),
       });
     } catch (error) {
       throw new Error(
@@ -572,6 +626,7 @@ export class DockerRunner implements Runner {
         tag,
         pause: false,
         comment: `heretic: ${containerName} replaced (${reason})`,
+        ...(await this.blankSecretsInSnapshot(old)),
       });
     } catch (error) {
       throw new Error(
@@ -583,6 +638,22 @@ export class DockerRunner implements Runner {
     logger.info(
       `The old files: docker run --rm -it --entrypoint bash ${snapshot} (remove with: docker rmi ${snapshot})`
     );
+  }
+
+  /**
+   * `docker commit` copies the container's Env into the snapshot, and every
+   * container made from it inherits it: `ENV KEY=` blanks each secret there.
+   * Docker can't drop a key while committing, only set it.
+   */
+  private async blankSecretsInSnapshot(old: Docker.Container): Promise<{ changes?: string[] }> {
+    try {
+      const info = await old.inspect();
+      const names = secretEnvNames(info.Config?.Env, this.secretValues);
+      return names.length > 0 ? { changes: names.map((name) => `ENV ${name}=`) } : {};
+    } catch (error) {
+      logger.debug({ error }, "Could not inspect the container's env before the snapshot");
+      return {};
+    }
   }
 
   /** Remove a heretic snapshot image nothing uses any more; anything else is left. */
@@ -699,7 +770,20 @@ export class DockerRunner implements Runner {
       }
     }
 
-    const env = Object.entries(envMap).map(([key, value]) => `${key}=${value}`);
+    // Secrets go to the container as files (secret-files.ts), not as Env.
+    // Without the image's entrypoint to run them through, they stay in Env.
+    this.secretValues = Object.values(config.secrets || {});
+    let { plain: envVars, secret: secretEnv } = splitSecretEnv(envMap, this.secretValues);
+    if (Object.keys(secretEnv).length > 0 && !this.imageStart) {
+      logger.warn(
+        `Could not read the entrypoint of ${config.image}: its secrets (${Object.keys(secretEnv).join(", ")}) are passed as container env, which docker inspect and snapshots show`
+      );
+      envVars = envMap;
+      secretEnv = {};
+    }
+    this.secretValues.push(...Object.values(secretEnv));
+
+    const env = Object.entries(envVars).map(([key, value]) => `${key}=${value}`);
 
     // Keep the container running as root (with /home/agent as HOME) when requested
     if (config.extra?.run_as_root) {
@@ -717,9 +801,9 @@ export class DockerRunner implements Runner {
     }
 
     // Log env var names (not values for security)
-    logger.info({ envVars: Object.keys(envMap) }, "Environment variables being set");
+    logger.info({ envVars: Object.keys(envVars) }, "Environment variables being set");
     // Debug: log env var values (masked) for troubleshooting
-    for (const [key, value] of Object.entries(envMap)) {
+    for (const [key, value] of Object.entries(envVars)) {
       const masked = value.length > 4 ? value.slice(0, 4) + "****" : "****";
       logger.debug({ key, value: masked }, "Env var");
     }
@@ -729,6 +813,18 @@ export class DockerRunner implements Runner {
       const readonly = vol.readonly ? ":ro" : "";
       return `${vol.source}:${vol.target}${readonly}`;
     });
+
+    // Secret files + the loader that exports them, in front of the image's
+    // own entrypoint (Docker drops the image's CMD once Entrypoint is set).
+    let entrypoint: string[] | undefined;
+    if (Object.keys(secretEnv).length > 0 && this.imageStart) {
+      const secretsDir = writeSecretFiles(this.generateContainerName(), secretEnv);
+      binds.push(`${secretsDir}:${SECRETS_MOUNT}`);
+      binds.push(`${writeSecretsLoader()}:${SECRETS_LOADER}:ro`);
+      entrypoint = [SECRETS_LOADER, ...this.imageStart.entrypoint];
+      if (!cmd?.length) cmd = this.imageStart.cmd;
+      logger.info({ secrets: Object.keys(secretEnv) }, "Secrets passed as files, not env");
+    }
 
     // run_as_root: mount the current (embedded) entrypoint over the image's
     // baked one so the flag works without rebuilding the image. The entrypoint
@@ -866,6 +962,7 @@ export class DockerRunner implements Runner {
 
     const options: ContainerCreateOptions = {
       Image: config.image,
+      ...(entrypoint ? { Entrypoint: entrypoint } : {}),
       Cmd: cmd,
       WorkingDir: config.workdir,
       Env: env,

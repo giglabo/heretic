@@ -1,7 +1,13 @@
 import inquirer from "inquirer";
-import { writeFileSync, existsSync, readFileSync } from "fs";
+import { chmodSync, writeFileSync, existsSync, readFileSync } from "fs";
 import { join } from "path";
 import { getLogger } from "../logger";
+import {
+  KEYCHAIN_ACCOUNT,
+  deleteKeychainSecret,
+  keychainService,
+  storeKeychainSecret,
+} from "../utils/keychain";
 import {
   loadSettings,
   saveSettings,
@@ -105,10 +111,12 @@ function isWindows(): boolean {
 /**
  * Create a secrets script for a token (cross-platform).
  *
+ * macOS:   stores the token in the login Keychain (service `heretic-<name>`);
+ *          the .sh script reads it from there and holds no token itself.
  * Windows: creates a .cmd script (runs via cmd.exe).
- * Unix:    creates a .sh script (runs via bash/sh).
+ * Unix:    creates a .sh script (runs via bash/sh), readable by the owner only.
  *
- * Users can replace these with .ps1 scripts or 1Password/Keychain calls later.
+ * Users can replace these with .ps1 scripts or 1Password calls later.
  */
 function createSecretsScript(hereticDir: string, scriptName: string, token: string): string {
   if (isWindows()) {
@@ -125,15 +133,23 @@ function createSecretsScript(hereticDir: string, scriptName: string, token: stri
     return scriptPath;
   } else {
     const scriptPath = join(hereticDir, `get-${scriptName}-key.sh`);
-    const scriptContent = `#!/bin/bash
+    const service = keychainService(scriptName);
+    const scriptContent = storeKeychainSecret(service, token)
+      ? `#!/bin/sh
+# Secret script for ${scriptName}: the token is in the login Keychain, not here.
+# Replace it: security add-generic-password -U -s '${service}' -a ${KEYCHAIN_ACCOUNT} -w '<token>'
+exec security find-generic-password -s '${service}' -w
+`
+      : `#!/bin/bash
 # Secret script for ${scriptName}
 # TODO: Replace with secure method:
 #   - 1Password: op read 'op://vault/${scriptName}/key'
-#   - macOS Keychain: security find-generic-password -s '${scriptName}' -w
 #   - pass: pass show ${scriptName}
 echo "${token}"
 `;
-    writeFileSync(scriptPath, scriptContent, { mode: 0o755 });
+    // 0700 also on an existing script: writeFileSync's mode applies only to a new file
+    writeFileSync(scriptPath, scriptContent, { mode: 0o700 });
+    chmodSync(scriptPath, 0o700);
     return scriptPath;
   }
 }
@@ -920,11 +936,16 @@ async function manageAgents(): Promise<void> {
           logger.info(`✓ Deleted profile: ${profilePath}`);
         }
 
-        // Delete secret script if exists
+        // Delete secret script if exists, and the Keychain item it reads
         if (existsSync(scriptPath)) {
+          const keychainItem = keychainService(agentNameToDelete);
+          const usesKeychain = readFileSync(scriptPath, "utf-8").includes(`-s '${keychainItem}'`);
           const { unlinkSync } = await import("fs");
           unlinkSync(scriptPath);
           logger.info(`✓ Deleted secret script: ${scriptPath}`);
+          if (usesKeychain && deleteKeychainSecret(keychainItem)) {
+            logger.info(`✓ Deleted Keychain item: ${keychainItem}`);
+          }
         }
 
         // Delete Claude settings if exists

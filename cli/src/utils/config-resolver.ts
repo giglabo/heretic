@@ -197,7 +197,19 @@ export function resolveConfig(options: ResolveOptions): ResolvedAgentConfig {
     );
   }
 
-  logger.debug({ resolved }, "Config resolved successfully");
+  // Names only where values may be tokens: env, secrets, the git token, MCP headers and env
+  logger.debug(
+    {
+      resolved: {
+        ...resolved,
+        env: Object.keys(resolved.env),
+        secrets: Object.keys(resolved.secrets || {}),
+        git: resolved.git && { ...resolved.git, token: resolved.git.token ? "<set>" : undefined },
+        mcp: resolved.mcp?.map((server) => server.name),
+      },
+    },
+    "Config resolved successfully"
+  );
   return resolved;
 }
 

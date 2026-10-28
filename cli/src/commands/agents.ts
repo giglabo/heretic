@@ -21,6 +21,7 @@ import {
 import { promptList } from "../utils/prompt";
 import { resolveConfig } from "../utils/config-resolver";
 import { maskToken, getHereticDir } from "../utils/settings";
+import { deleteKeychainSecret, keychainService } from "../utils/keychain";
 import {
   isDockerAvailable,
   listContainers,
@@ -1572,6 +1573,13 @@ export async function deleteAgent(name: string, options: DeleteAgentOptions): Pr
     if (hasSsh) {
       logRaw("SSH access: the key files and its authorized_keys entry will be revoked");
     }
+    // The Keychain item heretic stored the token in, when its secret script reads it
+    const keychainItem = keychainService(name);
+    const usesKeychain =
+      existsSync(secretSh) && readFileSync(secretSh, "utf-8").includes(`-s '${keychainItem}'`);
+    if (usesKeychain) {
+      logRaw(`Keychain item: ${keychainItem}`);
+    }
 
     // Confirm unless --force
     if (!options.force) {
@@ -1635,6 +1643,9 @@ export async function deleteAgent(name: string, options: DeleteAgentOptions): Pr
     for (const file of associatedFiles) {
       unlinkSync(file.path);
       logRaw(`Deleted ${file.label}: ${file.path}`);
+    }
+    if (usesKeychain && deleteKeychainSecret(keychainItem)) {
+      logRaw(`Deleted Keychain item: ${keychainItem}`);
     }
 
     logRaw(`\nAgent '${name}' deleted.`);

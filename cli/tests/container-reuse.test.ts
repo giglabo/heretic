@@ -121,6 +121,8 @@ describe("DockerRunner container reuse", () => {
     portBindings?: Record<string, Array<{ HostIp?: string; HostPort: string }>>;
     startError?: Error;
     newStartError?: Error;
+    /** The stopped container's Env, as `docker inspect` shows it */
+    env?: string[];
   }) {
     const runner = new DockerRunner(config);
     const name = getAgentContainerName(config.name, config.sessionName, projectDir);
@@ -144,7 +146,7 @@ describe("DockerRunner container reuse", () => {
       commit,
       rename,
       inspect: async () => ({
-        Config: { ExposedPorts: existing.exposedPorts },
+        Config: { ExposedPorts: existing.exposedPorts, Env: existing.env },
         HostConfig: { PortBindings: existing.portBindings ?? {} },
       }),
       exec: mock(async () => {
@@ -216,7 +218,7 @@ describe("DockerRunner container reuse", () => {
     expect(commit).toHaveBeenCalledTimes(1);
     expect(rename).toHaveBeenCalledTimes(1);
     expect(result.containerId).toBe("new123");
-    const opts = (createContainer.mock.calls[0] as any[])[0];
+    const opts = (createContainer.mock.calls[0] as any[])[0]._body;
     expect(opts.Image.startsWith(`${SNAPSHOT_REPO}:`)).toBe(true);
     expect(opts.Labels[CONFIG_HASH_LABEL]).toBe(currentHash());
     expect(opts.Labels[BASE_IMAGE_LABEL]).toBe("sha256:img");
@@ -232,7 +234,7 @@ describe("DockerRunner container reuse", () => {
     await runner.start({ detach: true });
     expect(commit).toHaveBeenCalledTimes(1);
     expect(remove).toHaveBeenCalledTimes(1);
-    const opts = (createContainer.mock.calls[0] as any[])[0];
+    const opts = (createContainer.mock.calls[0] as any[])[0]._body;
     expect(opts.Image).toBe("ubuntu:latest");
   });
 
@@ -251,8 +253,36 @@ describe("DockerRunner container reuse", () => {
     const { runner, createContainer, commit } = setup({});
     await runner.start({ detach: true });
     expect(commit).toHaveBeenCalledTimes(1);
-    const opts = (createContainer.mock.calls[0] as any[])[0];
+    const opts = (createContainer.mock.calls[0] as any[])[0]._body;
     expect(opts.Image.startsWith(`${SNAPSHOT_REPO}:`)).toBe(true);
+  });
+
+  test("sends only the name in the create query, the configuration as the body", async () => {
+    const { runner, createContainer } = setup({ hash: "stale" });
+    await runner.start({ detach: true });
+    const arg = (createContainer.mock.calls[0] as any[])[0];
+    expect(Object.keys(arg).sort()).toEqual(["_body", "_query"]);
+    expect(arg._query).toEqual({
+      name: getAgentContainerName(config.name, config.sessionName, projectDir),
+    });
+    expect(arg._body.name).toBeUndefined();
+    expect(arg._body.Env).toBeDefined();
+  });
+
+  test("blanks the secrets of the container's env in its snapshot", async () => {
+    const { runner, commit } = setup({
+      hash: "stale",
+      env: ["GH_TOKEN=ghp_x", "ANTHROPIC_AUTH_TOKEN=", "PATH=/usr/bin"],
+    });
+    await runner.start({ detach: true });
+    const opts = (commit.mock.calls[0] as any[])[0];
+    expect(opts.changes).toEqual(["ENV GH_TOKEN="]);
+  });
+
+  test("a snapshot of a container without secrets has no changes", async () => {
+    const { runner, commit } = setup({ hash: "stale", env: ["PATH=/usr/bin"] });
+    await runner.start({ detach: true });
+    expect((commit.mock.calls[0] as any[])[0].changes).toBeUndefined();
   });
 
   test("never touches a same-named container of another folder", async () => {
@@ -282,7 +312,7 @@ describe("DockerRunner container reuse", () => {
       expect(startExisting).not.toHaveBeenCalled();
       expect(commit).toHaveBeenCalledTimes(1);
       expect(result.containerId).toBe("new123");
-      const opts = (createContainer.mock.calls[0] as any[])[0];
+      const opts = (createContainer.mock.calls[0] as any[])[0]._body;
       expect(opts.Image.startsWith(`${SNAPSHOT_REPO}:`)).toBe(true);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));

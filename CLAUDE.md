@@ -95,7 +95,8 @@ heretic-cli run <profile>     # Run an agent
 
 The CLI automatically creates (cross-platform):
 - Secret scripts — outputs API tokens
-  - Unix: `~/.heretic/get-<agent>-key.sh` (bash)
+  - macOS: the token goes to the login Keychain (service `heretic-<agent>`); `~/.heretic/get-<agent>-key.sh` (0700) reads it with `security find-generic-password` and holds no token
+  - Other Unix: `~/.heretic/get-<agent>-key.sh` (0700, prints the token)
   - Windows: `~/.heretic/get-<agent>-key.cmd` (cmd.exe)
   - PowerShell `.ps1` scripts also supported when manually created
 - Claude settings (`~/.heretic/<agent>-settings.json`) - Claude Code permissions + `"model": "opus"` default
@@ -103,10 +104,29 @@ The CLI automatically creates (cross-platform):
 
 ### Secrets Resolution Modes
 
-The `secrets:` field in profiles supports three value modes (detected automatically):
+The `secrets:` field in profiles supports four value modes (detected automatically):
 1. **Script path** (`~/.heretic/get-key.sh`) → executed, stdout returned
-2. **Env var reference** (`$MY_TOKEN` or `${MY_TOKEN}`) → resolved from `process.env`
-3. **Plain value** (`sk-ant-api03-...`) → used as-is
+2. **Keychain reference** (`keychain:heretic-claude`) → macOS login Keychain (`src/utils/keychain.ts`)
+3. **Env var reference** (`$MY_TOKEN` or `${MY_TOKEN}`) → resolved from `process.env`
+4. **Plain value** (`sk-ant-api03-...`) → used as-is
+
+### Secrets Never Go Into Container Env (docker runner)
+
+Container Env is shown by `docker inspect` and Docker Desktop, readable through the Docker
+socket, copied into `docker commit` snapshots, and logged by Docker Desktop's API proxy. So the
+docker runner (`src/runners/secret-files.ts`):
+- takes out of Env every non-empty variable with a credential-like name (`*_TOKEN`, `*_API_KEY`,
+  `*_PASSWORD`, …) or a value holding a resolved `secrets:` value;
+- writes each as a file in `~/.heretic/run/<container>/` (`run/` is 0700), bound at
+  `/run/heretic/secrets`;
+- starts the container through `/run/heretic/load-secrets`, a POSIX-sh loader put in front of the
+  image's own ENTRYPOINT + CMD: it exports each file, deletes it, and execs the entrypoint;
+- blanks secret keys (`ENV KEY=`) when committing a snapshot;
+- creates containers with `createContainer()` in `src/utils/docker.ts`, never
+  `docker.createContainer()`: dockerode would also put the whole config into the URL query.
+
+Processes started with `docker exec` don't get the secrets. An image heretic can't inspect
+gets them as Env, with a warning. The compose and custom runners still pass Env.
 
 Never manually edit these files unless debugging. Use CLI commands for all changes.
 

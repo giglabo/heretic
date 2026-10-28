@@ -5,11 +5,17 @@
  */
 
 import { describe, test, expect, afterEach, beforeEach } from "bun:test";
-import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DockerRunner } from "../src/runners/docker-runner";
+import { SECRETS_LOADER, SECRETS_MOUNT, getSecretsDir } from "../src/runners/secret-files";
 import { getDindWiring } from "../src/utils/docker";
+import {
+  TestProfilePathProvider,
+  resetPathProvider,
+  setPathProvider,
+} from "../src/utils/profile-paths";
 import type { ResolvedAgentConfig } from "../src/types/agent-profile";
 
 describe("DockerRunner", () => {
@@ -318,6 +324,86 @@ describe("DockerRunner", () => {
     expect(options.Env).toContain("GH_TOKEN=ghp_test123");
     expect(options.Env).toContain("GIT_AUTHOR_NAME=Test Author");
     expect(options.Env).toContain("GIT_AUTHOR_EMAIL=test@example.com");
+  });
+
+  describe("secrets as files", () => {
+    let hereticDir: string;
+
+    beforeEach(() => {
+      hereticDir = mkdtempSync(join(tmpdir(), "heretic-docker-secrets-"));
+      setPathProvider(new TestProfilePathProvider(hereticDir));
+    });
+
+    afterEach(() => {
+      resetPathProvider();
+      rmSync(hereticDir, { recursive: true, force: true });
+    });
+
+    /** translateConfig for an image whose own start is `entrypoint` + `cmd` */
+    function translate(config: ResolvedAgentConfig, entrypoint: string[], cmd: string[]) {
+      const runner = new DockerRunner(config);
+      (runner as any).imageStart = { entrypoint, cmd };
+      return { runner, options: (runner as any).translateConfig() };
+    }
+
+    const withSecrets = (): ResolvedAgentConfig => ({
+      ...mockConfig,
+      env: {
+        TEST_VAR: "test-value",
+        CLAUDE_CODE_OAUTH_TOKEN: "oauth-value-123",
+        ANTHROPIC_AUTH_TOKEN: "",
+        API_URL: "https://user:resolved-secret-1@example.com",
+      },
+      secrets: { CLAUDE_KEY: "oauth-value-123", URL_PASS: "resolved-secret-1" },
+      git: { token: "ghp_test123" },
+    });
+
+    test("keeps secrets out of Env and writes them as files", () => {
+      const { runner, options } = translate(withSecrets(), ["/entrypoint.sh"], ["bash"]);
+      const env: string[] = options.Env;
+      expect(env).toContain("TEST_VAR=test-value");
+      expect(env).toContain("ANTHROPIC_AUTH_TOKEN=");
+      for (const value of ["oauth-value-123", "resolved-secret-1", "ghp_test123"]) {
+        expect(env.some((e) => e.includes(value))).toBe(false);
+      }
+      const dir = getSecretsDir((runner as any).generateContainerName());
+      expect(readdirSync(dir).sort()).toEqual([
+        "API_URL",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+      ]);
+      expect(readFileSync(join(dir, "GH_TOKEN"), "utf8")).toBe("ghp_test123");
+      expect(options.HostConfig.Binds).toContain(`${dir}:${SECRETS_MOUNT}`);
+      expect(options.HostConfig.Binds).toContain(
+        `${join(hereticDir, "entrypoints", "load-secrets.sh")}:${SECRETS_LOADER}:ro`
+      );
+    });
+
+    test("puts the loader in front of the image's entrypoint, keeping the command", () => {
+      const { options } = translate(withSecrets(), ["/opt/heretic/entrypoint.sh"], ["bash"]);
+      expect(options.Entrypoint).toEqual([SECRETS_LOADER, "/opt/heretic/entrypoint.sh"]);
+      expect(options.Cmd).toEqual(["/bin/bash"]);
+    });
+
+    test("runs the image's CMD when the profile has no command", () => {
+      const { options } = translate({ ...withSecrets(), command: [] }, [], ["claude", "--x"]);
+      expect(options.Entrypoint).toEqual([SECRETS_LOADER]);
+      expect(options.Cmd).toEqual(["claude", "--x"]);
+    });
+
+    test("without secrets nothing changes: no loader, no files", () => {
+      const { runner, options } = translate(mockConfig, ["/entrypoint.sh"], ["bash"]);
+      expect(options.Entrypoint).toBeUndefined();
+      expect(existsSync(getSecretsDir((runner as any).generateContainerName()))).toBe(false);
+    });
+
+    test("an image that could not be inspected gets its secrets as Env", () => {
+      const runner = new DockerRunner(withSecrets());
+      const options = (runner as any).translateConfig();
+      expect(options.Env).toContain("GH_TOKEN=ghp_test123");
+      expect(options.Entrypoint).toBeUndefined();
+    });
   });
 
   test("translateConfig adds docker.sock bind for dind", () => {

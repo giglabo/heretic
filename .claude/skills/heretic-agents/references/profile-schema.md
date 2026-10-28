@@ -152,20 +152,32 @@ Merged shallowly by overrides. Empty-string `token` is a validation error
 ```yaml
 secrets:
   CLAUDE_API_KEY: ~/.heretic/get-claude-key.sh   # script → stdout (trimmed)
+  CLAUDE_KEY: keychain:heretic-claude            # macOS login Keychain, service name
   ZAI_KEY: $ZAI_TOKEN                            # env-var reference ($VAR or ${VAR})
   PLAIN: sk-literal-value                        # used as-is
 ```
 
-Mode detection: ends in `.sh|.cmd|.ps1|.bat` → executed (30 s timeout; `~` expanded; on
-Windows `.sh`→bash, `.ps1`→powershell, `.cmd`/`.bat`→cmd.exe); matches
-`^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$` → `process.env` lookup (**throws** if unset); otherwise
-literal. Failures are fatal: `Secret script not found: …`, `Secret script failed (…): …`,
-`Secret "X": environment variable "Y" is not set`.
+Mode detection: matches `^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$` → `process.env` lookup (**throws**
+if unset); starts with `keychain:` → `security find-generic-password -s <service> -w` (macOS
+only); ends in `.sh|.cmd|.ps1|.bat` → executed (30 s timeout; `~` expanded; on Windows
+`.sh`→bash, `.ps1`→powershell, `.cmd`/`.bat`→cmd.exe); otherwise literal. Failures are fatal:
+`Secret script not found: …`, `Secret script failed (…): …`,
+`Secret "X": environment variable "Y" is not set`, `Secret "X": Keychain item "S": …`.
+
+On macOS `heretic-cli init` stores a token in the Keychain as `heretic-<agent>` and writes
+`get-<agent>-key.sh` (0700) to read it; `agents delete` removes both.
 
 Resolved secrets are merged into the interpolation context, so `env` can reference them as
 `${CLAUDE_API_KEY}`. A secret key that never appears in `env` is **not** exported to the
 container (docker runner filters `secretKeys - envKeys`); the compose and custom runners
 are less strict and pass the whole map into the service environment.
+
+The docker runner passes secrets as files, not container Env: every non-empty variable with a
+credential-like name (`*_TOKEN`, `*_API_KEY`, `*_PASSWORD`, `*_SECRET`, …) or a value holding a
+resolved secret is written to `~/.heretic/run/<container>/`, bound at `/run/heretic/secrets`,
+and exported by `/run/heretic/load-secrets`, which runs in front of the image's own entrypoint
+and deletes each file once read. `docker inspect`, snapshots and Docker logs don't show them;
+`docker exec` shells don't get them.
 
 ## Env transformations applied at run time
 

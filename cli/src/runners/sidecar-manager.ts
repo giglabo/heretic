@@ -20,7 +20,7 @@ import type Docker from "dockerode";
 import type { ContainerCreateOptions } from "dockerode";
 import { createHash } from "node:crypto";
 import type { BuildSidecar, ResolvedAgentConfig } from "../types/agent-profile";
-import { execInContainer } from "../utils/docker";
+import { createContainer, execInContainer } from "../utils/docker";
 import { sanitizeSessionName } from "../utils/session";
 import { getLogger } from "../logger";
 
@@ -231,7 +231,7 @@ export class SidecarManager {
         await this.removeExistingByName(name);
         const options = this.buildBuilderCreateOptions(sc);
         logger.debug({ name, image: sc.image }, "Creating build sidecar");
-        const container = await this.docker.createContainer({ ...options, name });
+        const container = await createContainer({ ...options, name }, this.docker);
         this.startedContainerIds.push(container.id);
         await container.start();
         logger.info({ name, runtime: sc.runtime }, "Build sidecar started");

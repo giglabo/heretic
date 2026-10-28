@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import type { VariableContext, SecretsConfig } from "../types/agent-profile";
 import { getLogger } from "../logger";
+import { readKeychainSecret } from "./keychain";
 
 /**
  * Resolve ${VAR} placeholders in a single string.
@@ -254,11 +255,29 @@ function matchEnvVarRef(value: string): string | null {
 }
 
 /**
- * Resolve a single secret value. Supports three modes:
+ * Check if a value is a macOS Keychain reference (`keychain:<service>`).
+ * Returns the service name if matched, null otherwise.
+ */
+function matchKeychainRef(value: string): string | null {
+  const m = value.trim().match(/^keychain:(.+)$/);
+  return m ? m[1].trim() : null;
+}
+
+/** "script", "env", "keychain" or "plain": how resolveSecretValue reads a value. */
+function secretValueType(value: string): string {
+  if (matchEnvVarRef(value)) return "env";
+  if (matchKeychainRef(value)) return "keychain";
+  if (isScriptPath(value)) return "script";
+  return "plain";
+}
+
+/**
+ * Resolve a single secret value. Supports four modes:
  *
  * 1. **Env var reference** (`$VAR` or `${VAR}`) → resolved from process.env
- * 2. **Script path** (`.sh`, `.cmd`, `.ps1`, `.bat`) → executed, stdout returned
- * 3. **Plain value** (everything else) → returned as-is
+ * 2. **Keychain reference** (`keychain:<service>`) → macOS login Keychain
+ * 3. **Script path** (`.sh`, `.cmd`, `.ps1`, `.bat`) → executed, stdout returned
+ * 4. **Plain value** (everything else) → returned as-is
  *
  * @param value - The secret value string from the profile
  * @param envVarName - The env var name (for error messages)
@@ -278,12 +297,22 @@ function resolveSecretValue(value: string, envVarName: string): string {
     return envValue;
   }
 
-  // 2. Script path: has executable extension
+  // 2. Keychain reference: keychain:<service>
+  const service = matchKeychainRef(value);
+  if (service) {
+    try {
+      return readKeychainSecret(service);
+    } catch (error) {
+      throw new Error(`Secret "${envVarName}": ${(error as Error).message}`);
+    }
+  }
+
+  // 3. Script path: has executable extension
   if (isScriptPath(value)) {
     return executeSecretScript(value);
   }
 
-  // 3. Plain value: return as-is
+  // 4. Plain value: return as-is
   logger.debug({ envVar: envVarName }, "Using plain secret value");
   return value;
 }
@@ -292,16 +321,18 @@ function resolveSecretValue(value: string, envVarName: string): string {
  * Resolve all secrets. Each secret value can be:
  *
  * - A **script path** (`~/.heretic/get-key.sh`) → executed, stdout is the value
+ * - A **Keychain reference** (`keychain:heretic-claude`) → read from the macOS login Keychain
  * - An **env var reference** (`$MY_TOKEN` or `${MY_TOKEN}`) → resolved from process.env
  * - A **plain value** (`sk-ant-api03-...`) → used as-is
  *
- * @param secrets - Map of env var name to secret source (script, env ref, or plain value)
+ * @param secrets - Map of env var name to secret source (script, keychain, env ref, or plain value)
  * @returns Map of env var name to resolved value
- * @throws Error if any script fails or referenced env var is missing (fail-fast)
+ * @throws Error if any script fails, a Keychain item or referenced env var is missing (fail-fast)
  *
  * @example
  * resolveSecrets({
  *   ANTHROPIC_API_KEY: "~/.heretic/get-key.sh",        // script
+ *   CLAUDE_KEY: "keychain:heretic-claude",              // Keychain
  *   ZAI_API_KEY: "$ZAI_KEY",                            // env var
  *   CUSTOM_TOKEN: "sk-custom-12345"                     // plain value
  * })
@@ -311,13 +342,7 @@ export function resolveSecrets(secrets: SecretsConfig): Record<string, string> {
   const resolved: Record<string, string> = {};
 
   for (const [envVar, value] of Object.entries(secrets)) {
-    logger.debug(
-      {
-        envVar,
-        valueType: isScriptPath(value) ? "script" : matchEnvVarRef(value) ? "env" : "plain",
-      },
-      "Resolving secret"
-    );
+    logger.debug({ envVar, valueType: secretValueType(value) }, "Resolving secret");
 
     resolved[envVar] = resolveSecretValue(value, envVar);
 
