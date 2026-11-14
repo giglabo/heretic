@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import { Command } from "commander";
 import { runInit } from "./commands/init";
 import { runLocalInit } from "./commands/localInit";
@@ -16,6 +17,15 @@ import { initLogger, getLogger, logRaw } from "./logger";
 import { listPortPresets, PORT_PRESET_GROUPS, PORT_PRESETS } from "./utils/ports";
 import { version } from "../package.json";
 
+/**
+ * Name shown in help: the compiled executable's own name (`bun run build` takes it from
+ * HERETIC_CLI_EXE_NAME), or heretic-cli when run from source under bun.
+ */
+function programName(): string {
+  const exe = basename(process.execPath).replace(/\.exe$/i, "");
+  return exe === "bun" ? "heretic-cli" : exe;
+}
+
 /** Accumulate a repeatable option's values into an array. */
 function collectOption(value: string, previous: string[]): string[] {
   return previous.concat([value]);
@@ -25,7 +35,7 @@ export function createProgram(): Command {
   const program = new Command();
 
   program
-    .name("heretic-cli")
+    .name(programName())
     .description("VibeCoder Heretic CLI")
     .version(version, "-v, --version", "Show version information")
     .option("-V, --verbose", "Enable verbose logging")
@@ -155,6 +165,18 @@ export function createProgram(): Command {
     .option("--mcp <value>", "MCP server config (JSON string or path to .json file)")
     .option("--root", "Run the container as root (keeps /home/agent as HOME)")
     .option(
+      "-e, --env <KEY=VALUE>",
+      "Set an environment variable for this run, over the profile's env (repeatable)",
+      collectOption,
+      []
+    )
+    .option(
+      "--unset-env <KEY>",
+      "Drop a variable from the profile's env for this run (repeatable)",
+      collectOption,
+      []
+    )
+    .option(
       "--sidecar <runtime>",
       "Enable a build sidecar for a runtime (repeatable): node|python|java|go|rust",
       collectOption,
@@ -199,6 +221,8 @@ export function createProgram(): Command {
         mcp: options.mcp,
         session: options.session,
         asRoot: options.root,
+        env: options.env,
+        unsetEnv: options.unsetEnv,
         sidecar: options.sidecar,
         builderImage: options.builderImage,
         disableSidecars: options.disableSidecars,
@@ -270,6 +294,8 @@ export function createProgram(): Command {
     const portOffset = valuesOf("--port-offset").at(-1);
     const ports = own.includes("--no-ports") ? false : undefined;
     const recreate = own.includes("--recreate") || undefined;
+    const env = valuesOf("--env", "-e");
+    const unsetEnv = valuesOf("--unset-env");
 
     await runAgent(unknownCommand, {
       detach,
@@ -277,6 +303,8 @@ export function createProgram(): Command {
       recreate,
       session,
       asRoot,
+      env,
+      unsetEnv,
       sidecar,
       builderImage,
       disableSidecars,

@@ -56,6 +56,44 @@ export function getExistingMcpPath(agentType: AgentType, projectDir: string): st
 }
 
 /**
+ * Read the server names an existing MCP config file declares under `mcpServers`.
+ *
+ * @param filePath - Absolute path to the MCP config file
+ * @returns Server names; empty when the file is missing, empty, unparseable, or declares none
+ */
+export function readMcpServerNames(filePath: string): string[] {
+  if (!existsSync(filePath)) {
+    return [];
+  }
+
+  let parsed: unknown;
+  try {
+    const raw = readFileSync(filePath, "utf-8").trim();
+    if (raw === "") {
+      return [];
+    }
+    parsed = JSON.parse(raw);
+  } catch {
+    logger.debug(
+      { filePath },
+      "Existing MCP config is unreadable or invalid JSON - treating as absent"
+    );
+    return [];
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return [];
+  }
+
+  const servers = (parsed as Record<string, unknown>).mcpServers;
+  if (!servers || typeof servers !== "object" || Array.isArray(servers)) {
+    return [];
+  }
+
+  return Object.keys(servers);
+}
+
+/**
  * Check whether an existing MCP config file holds usable server definitions.
  *
  * A file that is missing, empty, whitespace-only, unparseable, or that declares
@@ -67,35 +105,81 @@ export function getExistingMcpPath(agentType: AgentType, projectDir: string): st
  * @returns True when the file declares at least one MCP server
  */
 export function hasUsableMcpConfig(filePath: string): boolean {
-  if (!existsSync(filePath)) {
+  return readMcpServerNames(filePath).length > 0;
+}
+
+/**
+ * Names of the MCP servers the agent gets in this run — the same choice the
+ * runners make when mounting: the profile's servers when they are mounted
+ * (`mcp_override`, or no usable project MCP config), otherwise the project's own.
+ *
+ * @param mcp - The profile's MCP servers
+ * @param agentType - The type of agent
+ * @param projectDir - Absolute path to the project directory
+ * @param mcpOverride - Whether the profile's servers replace an existing project config
+ * @returns Server names, deduplicated
+ */
+export function getRunMcpServerNames(
+  mcp: McpServer[] | undefined,
+  agentType: AgentType,
+  projectDir: string,
+  mcpOverride: boolean
+): string[] {
+  const profileNames = (mcp ?? []).map((server) => server.name);
+  const projectNames = readMcpServerNames(getExistingMcpPath(agentType, projectDir));
+  const names =
+    profileNames.length > 0 && (mcpOverride || projectNames.length === 0)
+      ? profileNames
+      : projectNames;
+  return [...new Set(names)];
+}
+
+/**
+ * Whether a permission rule globs the MCP server name, e.g. `mcp__*`.
+ * Claude Code skips such allow rules: it accepts a glob only after a literal
+ * `mcp__<server>__` prefix.
+ */
+function globsMcpServerName(rule: unknown): boolean {
+  if (typeof rule !== "string" || !rule.startsWith("mcp__")) {
     return false;
   }
+  const rest = rule.slice("mcp__".length);
+  const separator = rest.indexOf("__");
+  return (separator === -1 ? rest : rest.slice(0, separator)).includes("*");
+}
 
-  let parsed: unknown;
-  try {
-    const raw = readFileSync(filePath, "utf-8").trim();
-    if (raw === "") {
-      return false;
-    }
-    parsed = JSON.parse(raw);
-  } catch {
-    logger.debug(
-      { filePath },
-      "Existing MCP config is unreadable or invalid JSON - treating as absent"
-    );
-    return false;
+/**
+ * Expand `mcp__*` in Claude settings `permissions.allow` into one rule per MCP server.
+ *
+ * Settings written by `heretic-cli init` allow `mcp__*`, which Claude Code skips
+ * ("Wildcard tool name ... is not supported in allow rules"), so no MCP tool was
+ * pre-approved. When the allow list holds such a rule it is replaced by
+ * `mcp__<server>` for each server of the run (the name normalized the way Claude
+ * Code builds MCP tool names); settings without one are returned unchanged.
+ *
+ * @param settings - Parsed Claude settings.json
+ * @param serverNames - MCP server names the agent gets in this run
+ * @returns Settings with a valid allow list
+ */
+export function expandMcpPermissionRules(
+  settings: Record<string, unknown>,
+  serverNames: string[]
+): Record<string, unknown> {
+  const permissions = settings.permissions;
+  if (!permissions || typeof permissions !== "object" || Array.isArray(permissions)) {
+    return settings;
+  }
+  const allow = (permissions as Record<string, unknown>).allow;
+  if (!Array.isArray(allow) || !allow.some(globsMcpServerName)) {
+    return settings;
   }
 
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return false;
-  }
-
-  const servers = (parsed as Record<string, unknown>).mcpServers;
-  if (!servers || typeof servers !== "object" || Array.isArray(servers)) {
-    return false;
-  }
-
-  return Object.keys(servers).length > 0;
+  const kept = allow.filter((rule) => !globsMcpServerName(rule));
+  const perServer = serverNames.map((name) => `mcp__${name.replace(/[^a-zA-Z0-9_-]/g, "_")}`);
+  return {
+    ...settings,
+    permissions: { ...permissions, allow: [...new Set([...kept, ...perServer])] },
+  };
 }
 
 /**

@@ -56,6 +56,30 @@ describe("Profile Loader", () => {
       expect(errors).toContain("Profile missing required field: runner");
     });
 
+    test("should accept a sessions map and report malformed session blocks", () => {
+      const base = { image: "x", runner: "docker" };
+      expect(
+        validateProfile({
+          ...base,
+          sessions: { "second-2": { env: { A: "1" }, unset_env: ["DISABLE_TELEMETRY"] } },
+        })
+      ).toEqual([]);
+      expect(validateProfile({ ...base, sessions: ["second-2"] })).toContain(
+        "Profile field 'sessions' must be an object keyed by session name"
+      );
+      expect(
+        validateProfile({
+          ...base,
+          sessions: { a: "x", b: { env: [], unset_env: ["A=1"], sessions: {} } },
+        })
+      ).toEqual([
+        "Profile field 'sessions.a' must be an object",
+        "Profile field 'sessions.b.sessions' is not allowed: session blocks don't nest",
+        "Profile field 'sessions.b.env' must be an object",
+        "Profile field 'sessions.b.unset_env' must be a list of variable names",
+      ]);
+    });
+
     test("should return error for invalid runner type", () => {
       const errors = validateProfile({ image: "x", runner: "invalid" });
       expect(errors.some((e) => e.includes("runner"))).toBe(true);

@@ -76,7 +76,7 @@ The CLI lives entirely in `cli/`. Entry point is `src/index.ts` which checks for
 
 **Agent Profiles** (`src/utils/profile-loader.ts`): YAML profiles stored in `~/.heretic/agents/`. Each profile defines Docker image, environment variables, volumes, and secrets. Profiles are created/managed via CLI commands only.
 
-**Config Resolution** (`src/utils/config-resolver.ts`): Three-layer merge system: global profile → local override (`.heretic/cli/<profile>.yaml`) → CLI flags. Supports variable interpolation (`${VAR}`) and secrets resolution from shell scripts. Per-profile local overrides allow multiple profiles to have local configs in the same project.
+**Config Resolution** (`src/utils/config-resolver.ts`): Three-layer merge system: global profile → local override (`.heretic/cli/<profile>.yaml`) → CLI flags; between the last two sit per-session blocks (`sessions.<session>` of the profile, then of the local override; fields of a local override plus `unset_env`). One-off env comes from `run -e KEY=VALUE` (merged as the CLI layer's `env`) and `run --unset-env KEY` (`ResolveOptions.unsetEnv`, dropped after the merge). Supports variable interpolation (`${VAR}`) and secrets resolution from shell scripts. Per-profile local overrides allow multiple profiles to have local configs in the same project.
 
 **Image Templates** (`src/templates/`): Pure-function generators for Docker image assets. Used by `heretic-cli image build` and `heretic-cli image generate`. Types are in `types.ts`, Dockerfile generation in `dockerfile.ts` (Handlebars template), entrypoint in `entrypoint.ts`, and resource scripts in `resources.ts`. Static assets (`.hbs`, `.sh`, bash scripts) live in `src/templates/assets/` and are embedded via Bun's `import ... with { type: "text" }` so `bun build --compile` includes them. Type declarations for these imports are in `src/types/text-imports.d.ts`.
 
@@ -127,6 +127,10 @@ When configuring an Anthropic agent with a token, the user selects the type:
 ### Onboarding Seeding
 
 For non-copilot agents, the docker-runner seeds `.claude.json` with `{ "hasCompletedOnboarding": true }` to skip Claude Code's interactive login screen. This file is bind-mounted to `/home/agent/.claude.json` and `/root/.claude.json`.
+
+### MCP Permission Rules
+
+`init` writes `"mcp__*"` into `permissions.allow`, but Claude Code skips that rule (a glob is accepted only after a literal `mcp__<server>__`). Both runners therefore replace it, in the session's mounted `settings.json`, with `mcp__<server>` for each MCP server of the run (`expandMcpPermissionRules()` / `getRunMcpServerNames()` in `src/runners/mcp-helper.ts`). Keep `mcp__*` in generated files; don't put per-server rules into `init`, which doesn't know the servers yet.
 
 ### Sessions (several agents in one folder)
 

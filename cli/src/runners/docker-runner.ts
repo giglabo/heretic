@@ -42,6 +42,8 @@ import {
   getMcpMountPaths,
   getExistingMcpPath,
   hasUsableMcpConfig,
+  getRunMcpServerNames,
+  expandMcpPermissionRules,
 } from "./mcp-helper";
 import { SidecarManager, type SidecarWiring } from "./sidecar-manager";
 import { appendBinds, prepareSshBackend } from "./ssh-backend";
@@ -1123,6 +1125,16 @@ export class DockerRunner implements Runner {
           "Using global Claude settings (no local override)"
         );
       }
+
+      settings = expandMcpPermissionRules(
+        settings,
+        getRunMcpServerNames(
+          this.config.mcp,
+          this.config.agentType,
+          this.config.projectDir,
+          this.config.mcpOverride
+        )
+      );
 
       writeFileSync(tempPath, JSON.stringify(settings, null, 2));
       return tempPath;

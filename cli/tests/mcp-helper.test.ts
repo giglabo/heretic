@@ -12,6 +12,9 @@ import {
   loadMcpFromFile,
   parseMcpJson,
   hasUsableMcpConfig,
+  readMcpServerNames,
+  getRunMcpServerNames,
+  expandMcpPermissionRules,
 } from "../src/runners/mcp-helper";
 import type { McpServer } from "../src/types/agent-profile";
 
@@ -178,6 +181,107 @@ describe("MCP Helper", () => {
         "utf-8"
       );
       expect(hasUsableMcpConfig(filepath)).toBe(true);
+    });
+  });
+
+  describe("readMcpServerNames", () => {
+    test("should list the declared server names", () => {
+      const filepath = join(testDir, ".mcp.json");
+      writeFileSync(
+        filepath,
+        JSON.stringify({ mcpServers: { context7: { command: "npx" }, watchword: { url: "u" } } }),
+        "utf-8"
+      );
+      expect(readMcpServerNames(filepath)).toEqual(["context7", "watchword"]);
+    });
+
+    test("should return an empty list for a missing or empty file", () => {
+      const empty = join(testDir, ".mcp.json");
+      writeFileSync(empty, "", "utf-8");
+      expect(readMcpServerNames(join(testDir, "nope.json"))).toEqual([]);
+      expect(readMcpServerNames(empty)).toEqual([]);
+    });
+  });
+
+  describe("getRunMcpServerNames", () => {
+    const profile: McpServer[] = [
+      { name: "context7", command: "npx" },
+      { name: "atlassian", type: "http", url: "https://example.com/mcp" },
+    ];
+
+    const writeProjectMcp = (): void => {
+      writeFileSync(
+        join(testDir, ".mcp.json"),
+        JSON.stringify({ mcpServers: { n8n: { command: "npx" } } }),
+        "utf-8"
+      );
+    };
+
+    test("should use the profile's servers when the project has no MCP config", () => {
+      expect(getRunMcpServerNames(profile, "claude", testDir, false)).toEqual([
+        "context7",
+        "atlassian",
+      ]);
+    });
+
+    test("should use the project's servers when they suppress the profile mount", () => {
+      writeProjectMcp();
+      expect(getRunMcpServerNames(profile, "claude", testDir, false)).toEqual(["n8n"]);
+    });
+
+    test("should use the profile's servers with mcp_override", () => {
+      writeProjectMcp();
+      expect(getRunMcpServerNames(profile, "claude", testDir, true)).toEqual([
+        "context7",
+        "atlassian",
+      ]);
+    });
+
+    test("should use the project's servers when the profile has none", () => {
+      writeProjectMcp();
+      expect(getRunMcpServerNames(undefined, "claude", testDir, false)).toEqual(["n8n"]);
+    });
+  });
+
+  describe("expandMcpPermissionRules", () => {
+    test("should replace mcp__* with one rule per server", () => {
+      const settings = { permissions: { allow: ["Read", "mcp__*", "Bash"] }, model: "opus" };
+      expect(expandMcpPermissionRules(settings, ["context7", "watchword"])).toEqual({
+        permissions: { allow: ["Read", "Bash", "mcp__context7", "mcp__watchword"] },
+        model: "opus",
+      });
+    });
+
+    test("should drop every rule that globs the server name", () => {
+      const settings = { permissions: { allow: ["mcp__*", "mcp__con*__query", "mcp__a__*"] } };
+      const result = expandMcpPermissionRules(settings, ["context7"]);
+      expect((result.permissions as { allow: string[] }).allow).toEqual([
+        "mcp__a__*",
+        "mcp__context7",
+      ]);
+    });
+
+    test("should keep existing per-server rules without duplicating them", () => {
+      const settings = { permissions: { allow: ["mcp__*", "mcp__context7"], deny: ["Bash"] } };
+      expect(expandMcpPermissionRules(settings, ["context7"])).toEqual({
+        permissions: { allow: ["mcp__context7"], deny: ["Bash"] },
+      });
+    });
+
+    test("should normalize server names the way Claude Code names MCP tools", () => {
+      const settings = { permissions: { allow: ["mcp__*"] } };
+      const result = expandMcpPermissionRules(settings, ["lazy-shot", "my server.v2"]);
+      expect((result.permissions as { allow: string[] }).allow).toEqual([
+        "mcp__lazy-shot",
+        "mcp__my_server_v2",
+      ]);
+    });
+
+    test("should leave settings without a server glob unchanged", () => {
+      const settings = { permissions: { allow: ["Read", "mcp__context7__*"] } };
+      expect(expandMcpPermissionRules(settings, ["watchword"])).toBe(settings);
+      const noPermissions = { model: "opus" };
+      expect(expandMcpPermissionRules(noPermissions, ["watchword"])).toBe(noPermissions);
     });
   });
 

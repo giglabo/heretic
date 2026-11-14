@@ -1,5 +1,5 @@
 import { isAbsolute } from "path";
-import { loadProfile } from "./profile-loader";
+import { loadProfile, validateSessions } from "./profile-loader";
 import { hasLocalConfig, loadLocalConfig } from "./local-config";
 import { interpolateConfig, buildVariableContext, resolveSecrets } from "./interpolation";
 import { loadMcpFromFile } from "../runners/mcp-helper";
@@ -14,6 +14,7 @@ import type {
   McpServer,
   GitConfig,
   ToolBackends,
+  SessionOverride,
 } from "../types/agent-profile";
 import { providerFromAgentType, SIDECAR_RUNTIMES } from "../types/agent-profile";
 import { buildPortMappings, formatPortMappings, type PortMapping } from "./ports";
@@ -38,6 +39,8 @@ export interface ResolveOptions {
   addPorts?: string[];
   /** Presets appended to the merged `extra.port_presets` (`--port-preset`) */
   addPortPresets?: string[];
+  /** Variable names dropped from the merged `env` (`--unset-env`) */
+  unsetEnv?: string[];
 }
 
 /**
@@ -84,6 +87,23 @@ export function resolveConfig(options: ResolveOptions): ResolvedAgentConfig {
     logger.debug("Merged local override");
   }
 
+  // 3a. Session blocks: `sessions.<session>` of the global profile, then of the
+  // local override — a layer between the local override and the CLI flags.
+  const sessionName = options.sessionName || "default";
+  const sessionLayers: Array<[string, SessionOverride | undefined]> = [
+    [`profile '${profileName}'`, sessionBlock(globalProfile, sessionName, "profile")],
+    ["local override", sessionBlock(localOverride, sessionName, "local override")],
+  ];
+  for (const [source, block] of sessionLayers) {
+    if (!block) continue;
+    merged = mergeConfigs(merged, block);
+    merged = dropEnvKeys(merged, block.unset_env, `${source} sessions.${sessionName}.unset_env`);
+    logger.debug({ source, sessionName }, "Merged session block");
+  }
+  // Other sessions' blocks don't apply to this run: drop them before interpolation,
+  // which would warn about their ${VAR}s that are undefined here.
+  delete merged.sessions;
+
   if (cliOverrides) {
     merged = mergeConfigs(merged, cliOverrides);
     logger.debug("Merged CLI overrides");
@@ -100,6 +120,10 @@ export function resolveConfig(options: ResolveOptions): ResolvedAgentConfig {
     }
     merged = { ...merged, extra };
   }
+
+  // 3c. --unset-env drops keys from the merged env, so a profile's variable can be
+  // removed for one run (an empty value is not the same as unset for some tools).
+  merged = dropEnvKeys(merged, options.unsetEnv, "--unset-env");
 
   // 4. Build variable context
   let variableContext = buildVariableContext(projectDir);
@@ -236,6 +260,52 @@ function normalizeCommand(command: string | string[] | undefined): string[] {
     return [command];
   }
   return command;
+}
+
+/**
+ * The `sessions.<session>` block of a profile or local override.
+ *
+ * @param source - Profile or local override (null when there is none)
+ * @param sessionName - Session of this run
+ * @param label - Where the block comes from, for the error message
+ * @returns The block, or undefined when the session has none
+ * @throws Error if the `sessions` map is malformed
+ */
+function sessionBlock(
+  source: Partial<AgentProfile> | null,
+  sessionName: string,
+  label: string
+): SessionOverride | undefined {
+  if (source?.sessions === undefined) return undefined;
+  const errors = validateSessions(source.sessions);
+  if (errors.length > 0) {
+    throw new Error(`Invalid ${label}: ${errors.join(", ")}`);
+  }
+  return source.sessions[sessionName];
+}
+
+/**
+ * Drop variables from a merged config's env; a key that isn't set only warns.
+ *
+ * @param config - Merged configuration
+ * @param keys - Variable names to drop
+ * @param source - Where the keys come from, for the warning
+ * @returns Configuration without those keys (new object when anything is dropped)
+ */
+function dropEnvKeys<T extends Partial<AgentProfile>>(
+  config: T,
+  keys: string[] | undefined,
+  source: string
+): T {
+  if (!keys || keys.length === 0) return config;
+  const env = { ...(config.env || {}) };
+  for (const key of keys) {
+    if (!(key in env)) {
+      logger.warn(`${source}: ${key} is not set, nothing to drop`);
+    }
+    delete env[key];
+  }
+  return { ...config, env };
 }
 
 /**

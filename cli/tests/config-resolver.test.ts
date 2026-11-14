@@ -371,6 +371,121 @@ describe("Config Resolver", () => {
       expect(result.extra.labels).toEqual({ team: "platform" }); // preserved
     });
 
+    it("should merge CLI env over the profile and local env, then drop unsetEnv keys", () => {
+      const globalProfile: AgentProfile = {
+        image: "test-image:latest",
+        runner: "docker",
+        env: { DISABLE_TELEMETRY: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", KEEP: "a" },
+      };
+      const local: LocalOverride = { extends: "test-profile", env: { FROM_LOCAL: "l" } };
+
+      mockLoadProfile.mockReturnValue(globalProfile);
+      mockHasLocalConfig.mockReturnValue(true);
+      mockLoadLocalConfig.mockReturnValue(local);
+
+      const result = resolveConfig({
+        profileName: "test-profile",
+        projectDir: "/project",
+        cliOverrides: { env: { KEEP: "b", DIR: "${CWD}", EMPTY: "" } },
+        unsetEnv: ["DISABLE_TELEMETRY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "FROM_LOCAL"],
+      });
+
+      expect(result.env).toEqual({ KEEP: "b", DIR: "/project", EMPTY: "" });
+    });
+
+    describe("sessions blocks", () => {
+      const profileWithSessions = (): AgentProfile => ({
+        image: "test-image:latest",
+        runner: "docker",
+        env: { DISABLE_TELEMETRY: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", KEEP: "a" },
+        extra: { hostname: "box" },
+        sessions: {
+          "second-2": {
+            env: { DEBUG: "1", OTHER: "${MISSING_IN_THIS_SESSION}" },
+            unset_env: ["DISABLE_TELEMETRY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],
+            extra: { run_as_root: true },
+          },
+          other: { env: { ONLY_OTHER: "${NOT_SET_ANYWHERE}" } },
+        },
+      });
+
+      it("should apply only the run's session block, after the profile", () => {
+        mockLoadProfile.mockReturnValue(profileWithSessions());
+        mockHasLocalConfig.mockReturnValue(false);
+
+        const result = resolveConfig({
+          profileName: "cs",
+          projectDir: "/project",
+          sessionName: "second-2",
+        });
+
+        expect(result.env).toEqual({ KEEP: "a", DEBUG: "1", OTHER: "" });
+        expect(result.extra.run_as_root).toBe(true);
+        expect(result.extra.hostname).toBe("box");
+      });
+
+      it("should leave other sessions on the profile's own config", () => {
+        const profile = profileWithSessions();
+        delete profile.sessions?.other;
+        mockLoadProfile.mockReturnValue(profile);
+        mockHasLocalConfig.mockReturnValue(false);
+
+        const result = resolveConfig({ profileName: "cs", projectDir: "/project" });
+
+        expect(result.env).toEqual({
+          DISABLE_TELEMETRY: "1",
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+          KEEP: "a",
+        });
+        expect(result.extra.run_as_root).toBeUndefined();
+      });
+
+      it("should apply the local override's block after the profile's, and CLI flags last", () => {
+        mockLoadProfile.mockReturnValue(profileWithSessions());
+        mockHasLocalConfig.mockReturnValue(true);
+        mockLoadLocalConfig.mockReturnValue({
+          extends: "cs",
+          env: { FROM_LOCAL: "l" },
+          sessions: { "second-2": { env: { DEBUG: "local" }, unset_env: ["FROM_LOCAL"] } },
+        } as LocalOverride);
+
+        const result = resolveConfig({
+          profileName: "cs",
+          projectDir: "/project",
+          sessionName: "second-2",
+          cliOverrides: { env: { KEEP: "cli" } },
+        });
+
+        expect(result.env).toEqual({ KEEP: "cli", DEBUG: "local", OTHER: "" });
+      });
+
+      it("should reject a malformed sessions map in the local override", () => {
+        mockLoadProfile.mockReturnValue({ image: "test-image:latest", runner: "docker" });
+        mockHasLocalConfig.mockReturnValue(true);
+        mockLoadLocalConfig.mockReturnValue({
+          extends: "cs",
+          sessions: { "second-2": { unset_env: "DISABLE_TELEMETRY" } },
+        } as unknown as LocalOverride);
+
+        expect(() =>
+          resolveConfig({ profileName: "cs", projectDir: "/project", sessionName: "second-2" })
+        ).toThrow("sessions.second-2.unset_env' must be a list of variable names");
+      });
+    });
+
+    it("should ignore an unsetEnv key the profile doesn't set", () => {
+      mockLoadProfile.mockReturnValue({ image: "test-image:latest", runner: "docker" });
+      mockHasLocalConfig.mockReturnValue(false);
+
+      const result = resolveConfig({
+        profileName: "test-profile",
+        projectDir: "/project",
+        unsetEnv: ["NOT_SET"],
+      });
+
+      expect(result.env).toEqual({});
+    });
+
     it("should resolve tool_backends and let a CLI override replace the sidecars", () => {
       const globalProfile: AgentProfile = {
         image: "test-image:latest",

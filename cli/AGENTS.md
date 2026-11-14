@@ -247,11 +247,15 @@ so the profile's MCP still mounts. Existence alone is not enough — a stray emp
 project root would otherwise silently leave the agent with no MCP servers at all.
 
 Both runners call `ensureNestedMountpoints()` (`src/runners/mountpoints.ts`) on the final bind
-list: every file bind whose target lies inside a directory bind (`/workspace/.mcp.json` inside
-`<project>:/workspace`, `mcp-config.json` inside the session dir) gets an empty host-side
-placeholder if missing. Docker Desktop (virtiofs) cannot create that mountpoint and fails the first
-run with `mountpoint … is outside of rootfs`; Linux Docker creates the same empty file anyway. The
-empty file is "absent" for `hasUsableMcpConfig()`, so it never suppresses the profile's mount.
+list: every bind whose target lies inside a directory bind (`/workspace/.mcp.json` inside
+`<project>:/workspace`, `mcp-config.json` inside the session dir, `~/.claude` and `~/.claude.json`
+inside a profile volume at `/home/agent`) gets a host-side placeholder if missing — an empty file
+for a file bind, an empty directory for a directory bind. A directory bind whose source does not
+exist yet (a fresh `.heretic/temp/home`) is created first, so its nested binds get their
+placeholders on the first run too. Docker Desktop (virtiofs) cannot create those mountpoints and
+fails the first run with `mountpoint … is outside of rootfs`; Linux Docker creates the same
+mountpoints anyway. The empty file is "absent" for `hasUsableMcpConfig()`, so it never suppresses
+the profile's mount.
 
 Note that the project directory is the directory you launch from, not the repo you intend to work
 on. Running an agent from a parent directory makes that parent the project root, and its
@@ -416,6 +420,13 @@ At runtime, local settings are **auto-detected and merged** with global:
 | Objects (`env`) | Shallow merge (local wins) |
 | Primitives | Local replaces global |
 
+After the merge, `expandMcpPermissionRules()` (`src/runners/mcp-helper.ts`) rewrites
+`permissions.allow`: Claude Code skips an allow rule that globs the server name (`mcp__*`, the rule
+`init` writes), so each such rule is replaced by `mcp__<server>` for every server of the run
+(`getRunMcpServerNames()` — the profile's servers when mounted, else the project's `.mcp.json`;
+names normalized with `/[^a-zA-Z0-9_-]/g → "_"` as Claude Code does). Both the docker and the
+compose runner do this; the source settings file is never modified.
+
 ### Provider-Aware Templates
 
 `heretic-cli local-init` generates provider-aware templates:
@@ -485,6 +496,25 @@ like `run --root -s two cs`. The custom command starts at the first token that i
 option; a bare `--root` anywhere before `--` is also hoisted (legacy). Tokens after `--` are never
 touched. The option list comes from the Commander `run` command itself, so new run options are
 covered automatically. The bare-agent shortcut parses argv itself and is not rewritten.
+
+**One-off env (`-e/--env KEY=VALUE`, `--unset-env KEY`).** `parseEnvOption()` /
+`parseUnsetEnvOption()` in `src/commands/run-agent.ts` validate the values (names match
+`[A-Za-z_][A-Za-z0-9_]*`). `-e` becomes `cliOverrides.env`, shallow-merged over global + local env
+by `mergeConfigs()`; `--unset-env` is `ResolveOptions.unsetEnv`, applied in `resolveConfig()` after
+all layers merge and before `${VAR}` interpolation (an unknown key only warns). `-e KEY=` stays an
+empty value through the runners' empty-env filter, since the key is in `config.env`. The env is part
+of the docker runner's config hash, so a stopped session container with a different env is carried
+over; `handleLiveSession()` warns that a running one keeps its env. The bare-agent shortcut reads
+`-e`/`--env`/`--unset-env` before `--` itself.
+
+**Session blocks (`sessions.<session>`).** A profile and a local override may hold
+`sessions: { <session>: SessionOverride }` (`src/types/agent-profile.ts`: local-override fields plus
+`unset_env`). `resolveConfig()` merges, after the local override and before the CLI layer, the
+profile's block for the run's session, then the local override's; each block's `unset_env` is
+applied right after it (`dropEnvKeys()`). `merged.sessions` is deleted before interpolation, so other
+sessions' `${VAR}`s are never resolved. Shape checks live in `validateSessions()`
+(`src/utils/profile-loader.ts`): run by `validateProfileDetailed()` for profiles and by
+`sessionBlock()` in the resolver for local overrides (which throws).
 
 **Sessions and naming.** The agent container is `heretic-<profile>-<session>-<hash8>`
 (`getAgentContainerName()` in `src/utils/session.ts`, shared by the docker and compose runners;

@@ -7,6 +7,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { resolveConfig } from "../utils/config-resolver";
+import { ENV_VAR_NAME } from "../utils/profile-loader";
 import { createRunner } from "../runners";
 import type {
   AgentProfileExtra,
@@ -70,6 +71,35 @@ function parseBuilderImages(values: string[] | undefined): Record<string, string
   return map;
 }
 
+/**
+ * Parse repeatable `-e/--env KEY=VALUE` values into an env map; a later KEY wins.
+ * `KEY=` sets an empty value. Throws on a malformed entry, like --builder-image.
+ */
+export function parseEnvOption(values: string[] | undefined): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const raw of values || []) {
+    const eq = raw.indexOf("=");
+    const key = eq > 0 ? raw.slice(0, eq) : "";
+    if (!ENV_VAR_NAME.test(key)) {
+      throw new Error(`--env expects KEY=VALUE, got '${raw}'`);
+    }
+    env[key] = raw.slice(eq + 1);
+  }
+  return env;
+}
+
+/**
+ * Validate repeatable `--unset-env KEY` values (variable names, not KEY=VALUE).
+ */
+export function parseUnsetEnvOption(values: string[] | undefined): string[] {
+  for (const raw of values || []) {
+    if (!ENV_VAR_NAME.test(raw)) {
+      throw new Error(`--unset-env expects a variable name, got '${raw}'`);
+    }
+  }
+  return values || [];
+}
+
 /** Default builder image name for a runtime when none is supplied. */
 function defaultBuilderImage(runtime: string): string {
   return `heretic-builder-${runtime}:latest`;
@@ -110,7 +140,7 @@ async function skipBusyPresetPorts(config: ResolvedAgentConfig): Promise<void> {
 async function handleLiveSession(
   agentName: string,
   config: ResolvedAgentConfig,
-  options: { detach: boolean; command?: string[]; recreate: boolean }
+  options: { detach: boolean; command?: string[]; recreate: boolean; envChanged?: boolean }
 ): Promise<"continue" | "done" | "error"> {
   // The custom runner names containers from the user's compose file.
   if (config.runner === "custom") return "continue";
@@ -151,6 +181,13 @@ async function handleLiveSession(
     return "error";
   }
 
+  if (options.envChanged) {
+    logger.warn(
+      `--env/--unset-env don't change the running container ${containerName}; ` +
+        `pass --recreate (or stop it first) to start it with them.`
+    );
+  }
+
   if (options.detach) {
     logger.info(
       `Agent '${agentName}' is already running in session '${config.sessionName}' (${containerName}).`
@@ -180,6 +217,8 @@ export async function runAgent(
     mcp?: string;
     session?: string;
     asRoot?: boolean;
+    env?: string[];
+    unsetEnv?: string[];
     sidecar?: string[];
     builderImage?: string[];
     disableSidecars?: boolean;
@@ -198,6 +237,8 @@ export async function runAgent(
     mcp,
     session,
     asRoot,
+    env,
+    unsetEnv,
     sidecar,
     builderImage,
     disableSidecars,
@@ -252,6 +293,22 @@ export async function runAgent(
       cliOverrides.extra = extraOverrides;
     }
 
+    // -e/--env merges over the profile's env (and the local override's), like
+    // any CLI layer; --unset-env drops keys after that merge. Both apply to the
+    // container this run creates or restarts, not to one already running.
+    let unsetEnvKeys: string[];
+    try {
+      const envOverrides = parseEnvOption(env);
+      if (Object.keys(envOverrides).length > 0) {
+        cliOverrides.env = envOverrides;
+      }
+      unsetEnvKeys = parseUnsetEnvOption(unsetEnv);
+    } catch (error) {
+      logger.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = 1;
+      return;
+    }
+
     // --sidecar / --disable-sidecars: build a tool_backends override.
     // --sidecar replaces the profile's sidecar list (one-off), defaulting each
     // runtime's image to heretic-builder-<runtime>:latest unless overridden by
@@ -284,9 +341,15 @@ export async function runAgent(
       sessionName: session,
       addPorts: port,
       addPortPresets: portPreset,
+      unsetEnv: unsetEnvKeys.length > 0 ? unsetEnvKeys : undefined,
     });
 
-    const live = await handleLiveSession(agentName, resolvedConfig, { detach, command, recreate });
+    const live = await handleLiveSession(agentName, resolvedConfig, {
+      detach,
+      command,
+      recreate,
+      envChanged: cliOverrides.env !== undefined || unsetEnvKeys.length > 0,
+    });
     if (live !== "continue") {
       if (live === "error") process.exitCode = 1;
       return;

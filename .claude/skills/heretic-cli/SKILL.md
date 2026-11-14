@@ -215,7 +215,7 @@ bun run dev -- <args>        # run from source
 bun test                    # bun:test
 bun run lint                # eslint (must be 0 errors)
 bun run format              # prettier
-bun run build               # native binary → dist/heretic-cli
+bun run build               # native binary → dist/heretic-cli (or dist/$HERETIC_CLI_EXE_NAME)
 bun run build:all           # linux x64/arm64, macos x64/arm64, windows
 bun run bundle              # JS bundle for npm (dist/heretic-cli.js)
 ```

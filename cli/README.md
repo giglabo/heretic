@@ -61,7 +61,7 @@ bun run format           # Prettier format
 ## Building
 
 ```bash
-bun run build            # Build for current platform → dist/heretic-cli
+bun run build            # Build for current platform → dist/heretic-cli (or dist/$HERETIC_CLI_EXE_NAME)
 bun run build:all        # Cross-platform builds (linux/macos/windows)
 ```
 

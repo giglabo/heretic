@@ -5,7 +5,7 @@
  */
 
 import { describe, test, expect, afterEach, beforeEach } from "bun:test";
-import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DockerRunner } from "../src/runners/docker-runner";
@@ -107,6 +107,26 @@ describe("DockerRunner", () => {
 
     const name = generateName();
     expect(name).toMatch(/^heretic-test-agent-feature-x-[a-f0-9]{8}$/);
+  });
+
+  test("prepareClaudeSettings expands mcp__* into the run's MCP servers", () => {
+    const globalPath = join(tempProjectDir, "agent-settings.json");
+    writeFileSync(globalPath, JSON.stringify({ permissions: { allow: ["Read", "mcp__*"] } }));
+    const runner = new DockerRunner({
+      ...mockConfig,
+      mcp: [
+        { name: "context7", command: "npx" },
+        { name: "lazy-shot", type: "http", url: "http://localhost:5055/mcp" },
+      ],
+    });
+
+    const tempPath = (runner as any).prepareClaudeSettings(globalPath);
+
+    expect(JSON.parse(readFileSync(tempPath, "utf-8")).permissions.allow).toEqual([
+      "Read",
+      "mcp__context7",
+      "mcp__lazy-shot",
+    ]);
   });
 
   test("translateConfig converts ResolvedAgentConfig correctly", () => {

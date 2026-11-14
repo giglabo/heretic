@@ -347,6 +347,18 @@ export interface AgentProfile {
   description?: string;
   /** Whether this profile is enabled */
   enabled?: boolean;
+  /** Per-session overrides, keyed by session name (`run -s <name>`; "default" without -s) */
+  sessions?: Record<string, SessionOverride>;
+}
+
+/**
+ * One session's block under `sessions:` in a profile or local override. It holds the
+ * fields of a local override and is merged after the local override, before CLI flags,
+ * only for runs of that session.
+ */
+export interface SessionOverride extends Partial<Omit<AgentProfile, "sessions" | "name">> {
+  /** Variable names dropped from the env merged so far (profile, local override) */
+  unset_env?: string[];
 }
 
 /**

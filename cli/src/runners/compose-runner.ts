@@ -17,6 +17,8 @@ import {
   getMcpMountPaths,
   getExistingMcpPath,
   hasUsableMcpConfig,
+  getRunMcpServerNames,
+  expandMcpPermissionRules,
 } from "./mcp-helper";
 import { getDindWiring } from "../utils/docker";
 import { loadSettings, resolveToken } from "../utils/settings";
@@ -812,6 +814,16 @@ export class ComposeRunner implements Runner {
           "Using global Claude settings (no local override)"
         );
       }
+
+      settings = expandMcpPermissionRules(
+        settings,
+        getRunMcpServerNames(
+          this.config.mcp,
+          this.config.agentType,
+          this.config.projectDir,
+          this.config.mcpOverride
+        )
+      );
 
       writeFileSync(tempPath, JSON.stringify(settings, null, 2));
     } catch (error) {

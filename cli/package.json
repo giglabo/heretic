@@ -18,7 +18,7 @@
     "dev": "bun run src/index.ts",
     "bundle": "bun build ./src/index.ts --outfile dist/heretic-cli.js --target bun --bundle --external dockerode --external ssh2",
     "prepublishOnly": "bun run bundle",
-    "build": "bun build ./src/index.ts --compile --outfile dist/heretic-cli",
+    "build": "bun build ./src/index.ts --compile --outfile dist/${HERETIC_CLI_EXE_NAME:-heretic-cli}",
     "build:linux-x64": "bun build ./src/index.ts --compile --target=bun-linux-x64 --outfile dist/heretic-cli-linux-x64",
     "build:linux-arm64": "bun build ./src/index.ts --compile --target=bun-linux-arm64 --outfile dist/heretic-cli-linux-arm64",
     "build:macos-x64": "bun build ./src/index.ts --compile --target=bun-darwin-x64 --outfile dist/heretic-cli-macos-x64",

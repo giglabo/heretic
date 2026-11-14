@@ -78,6 +78,44 @@ What sessions do **not** separate:
 command to run in the container (`run myagent -s b npm test --watch`); after `--` nothing is
 treated as a heretic option.
 
+**One-off environment variables.** `-e KEY=VALUE` / `--env KEY=VALUE` (repeatable) sets a variable
+for this run on top of the profile's `env:` and the local override; `KEY=` passes an empty value.
+`--unset-env KEY` (repeatable) drops a variable the profile sets — needed for tools that treat any
+value, even an empty one, as "on", like Claude Code's `DISABLE_TELEMETRY`. Values go through the
+same `${VAR}` interpolation as the profile's own; put such a value in single quotes (bash, zsh,
+PowerShell) so the shell doesn't expand it first. Nothing is saved: the next `run` without the flags
+uses the profile's env again. The flags apply to the container this run creates or restarts — a
+stopped session container whose env differs is carried over to a new container with its files; a
+running one is attached to unchanged, with a warning (use `--recreate`).
+
+```bash
+heretic-cli run cs --root -s second-2 --unset-env DISABLE_TELEMETRY \
+  --unset-env CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
+heretic-cli run cs -e DEBUG=1 -e 'API_TOKEN=${MY_TOKEN}'
+```
+
+**Per-session settings in the profile.** To keep such changes instead of passing flags every time,
+put them in a `sessions:` block — in the profile (`~/.heretic/agents/<name>.yaml`, edit it with
+`heretic-cli agents edit <name>`) or in the project's local override (`.heretic/cli/<name>.yaml`). A
+block takes the same fields as a local override, plus `unset_env`, and applies only to runs of that
+session (`-s <session>`; `default` when there is no `-s`):
+
+```yaml
+sessions:
+  second-2:
+    unset_env: [DISABLE_TELEMETRY, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC]
+    env:
+      DEBUG: "1"
+    extra:
+      run_as_root: true
+```
+
+Layers apply in this order, later wins: profile → local override → the profile's
+`sessions.<session>` → the local override's `sessions.<session>` → `run` flags. `unset_env` drops
+variables the layers before it set. Blocks of other sessions are ignored, and blocks don't nest.
+`heretic-cli agents validate` checks the profile's blocks; a malformed block in a local override
+stops `run` with an error.
+
 Manage sessions with `heretic-cli ps` (shows the session), `heretic-cli attach <profile> -s <session>`
 and `heretic-cli stop -s <session>`.
 
@@ -95,6 +133,14 @@ such a folder would fail with `mountpoint … .mcp.json is outside of rootfs`. D
 creates the same empty file. An empty `.mcp.json` counts as "no project config", so the profile's
 servers are still mounted; add `.mcp.json` to `.gitignore` if you don't want it in the repository.
 The same applies to any file you mount inside another mounted folder in `volumes:`.
+
+**Allowing MCP tools.** The Claude settings `heretic-cli init` writes (`~/.heretic/<agent>-settings.json`)
+allow `mcp__*`. Claude Code itself rejects that rule ("Wildcard tool name … is not supported in
+allow rules"), so `run` replaces it in the settings it mounts with one rule per MCP server the
+agent gets in this run, e.g. `mcp__context7`, `mcp__watchword` — the profile's servers, or the
+project's own `.mcp.json` servers when those are the ones in use. Your settings file is not changed.
+Settings without `mcp__*` are mounted as they are. In a project's own `.claude/settings.json`,
+which heretic doesn't rewrite, name each server instead: `mcp__context7` or `mcp__context7__*`.
 
 ---
 

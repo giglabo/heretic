@@ -440,7 +440,51 @@ export function validateProfileDetailed(profile: unknown): ValidationResult {
     );
   }
 
+  if (p.sessions !== undefined) {
+    errors.push(...validateSessions(p.sessions));
+  }
+
   return { errors, warnings };
+}
+
+/** A shell-style environment variable name. */
+export const ENV_VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Validate the `sessions:` map of a profile or local override: one object per
+ * session name, with an `env` object and an `unset_env` list of variable names.
+ * The rest of a block is checked after merging, like any local override.
+ *
+ * @param sessions - The raw `sessions` value
+ * @returns Error messages (empty = valid)
+ */
+export function validateSessions(sessions: unknown): string[] {
+  if (!sessions || typeof sessions !== "object" || Array.isArray(sessions)) {
+    return ["Profile field 'sessions' must be an object keyed by session name"];
+  }
+  const errors: string[] = [];
+  for (const [name, block] of Object.entries(sessions)) {
+    const field = `sessions.${name}`;
+    if (!block || typeof block !== "object" || Array.isArray(block)) {
+      errors.push(`Profile field '${field}' must be an object`);
+      continue;
+    }
+    const b = block as Record<string, unknown>;
+    if (b.sessions !== undefined) {
+      errors.push(`Profile field '${field}.sessions' is not allowed: session blocks don't nest`);
+    }
+    if (b.env !== undefined && (!b.env || typeof b.env !== "object" || Array.isArray(b.env))) {
+      errors.push(`Profile field '${field}.env' must be an object`);
+    }
+    if (
+      b.unset_env !== undefined &&
+      (!Array.isArray(b.unset_env) ||
+        b.unset_env.some((key) => typeof key !== "string" || !ENV_VAR_NAME.test(key)))
+    ) {
+      errors.push(`Profile field '${field}.unset_env' must be a list of variable names`);
+    }
+  }
+  return errors;
 }
 
 /**

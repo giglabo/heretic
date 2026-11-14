@@ -3,7 +3,15 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import {
+  mkdtempSync,
+  mkdirSync,
+  rmSync,
+  writeFileSync,
+  readFileSync,
+  existsSync,
+  statSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { bindSource, ensureNestedMountpoints } from "../src/runners/mountpoints";
@@ -61,20 +69,44 @@ describe("ensureNestedMountpoints", () => {
       `${inner}:/workspace/sub/`,
       `${mcpFile}:/workspace/sub/deep/x.json:ro`,
     ]);
-    expect(created).toEqual([join(inner, "deep", "x.json")]);
-    expect(existsSync(join(project, "sub"))).toBe(false);
+    expect(created).toEqual([join(project, "sub"), join(inner, "deep", "x.json")]);
+    expect(statSync(join(project, "sub")).isDirectory()).toBe(true);
   });
 
-  test("ignores binds that are not nested, directory binds and named volumes", () => {
+  test("creates an empty directory for a directory bind inside a directory bind", () => {
+    const session = join(root, "session");
+    const created = ensureNestedMountpoints([
+      `${project}:/workspace`,
+      `${session}:/workspace/session`,
+    ]);
+    expect(created).toEqual([join(project, "session")]);
+    expect(statSync(join(project, "session")).isDirectory()).toBe(true);
+  });
+
+  test("creates a missing parent source, then the mountpoints nested in it", () => {
+    // Profile volume `.heretic/temp/home:/home/agent` on its first run
+    const home = join(root, "temp", "home");
+    const session = join(root, "session");
+    const created = ensureNestedMountpoints([
+      `${home}:/home/agent`,
+      `${session}:/home/agent/.claude`,
+      `${mcpFile}:/home/agent/.claude.json`,
+    ]);
+    expect(created).toEqual([home, join(home, ".claude"), join(home, ".claude.json")]);
+    expect(statSync(join(home, ".claude")).isDirectory()).toBe(true);
+    expect(readFileSync(join(home, ".claude.json"), "utf-8")).toBe("");
+  });
+
+  test("ignores binds that are not nested, named volumes and missing sources", () => {
     const created = ensureNestedMountpoints([
       `${project}:/workspace`,
       `${mcpFile}:/home/agent/.mcp.json`,
-      `${join(root, "session")}:/workspace/session`,
       `heretic-cache:/workspace/cache`,
       `${join(root, "missing.json")}:/workspace/missing.json`,
+      `${join(root, "lonely")}:/lonely`,
     ]);
     expect(created).toEqual([]);
-    expect(existsSync(join(project, "session"))).toBe(false);
     expect(existsSync(join(project, "missing.json"))).toBe(false);
+    expect(existsSync(join(root, "lonely"))).toBe(false);
   });
 });

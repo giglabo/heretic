@@ -119,7 +119,7 @@ mv <exeDir>/heretic-cli.backup <exeDir>/heretic-cli   # roll back a bad apply
 
 ## Local builds vs releases
 
-If you build from source (`cd cli && bun run build` → `dist/heretic-cli`), `update` will
+If you build from source (`cd cli && bun run build` → `dist/heretic-cli`, or `dist/$HERETIC_CLI_EXE_NAME` when set), `update` will
 happily replace your locally built binary with the latest **release** asset — losing local
 changes. Keep dev builds outside your PATH, or accept the overwrite.
 

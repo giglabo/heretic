@@ -6,6 +6,7 @@ import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import { createProgram } from "../src/cli";
 import { normalizeRunArgv } from "../src/utils/run-argv";
 import * as runAgentModule from "../src/commands/run-agent";
+import { parseEnvOption, parseUnsetEnvOption } from "../src/commands/run-agent";
 
 const BASE = ["bun", "heretic-cli"];
 const normalize = (...args: string[]): string[] =>
@@ -159,6 +160,28 @@ describe("run option parsing after the agent name", () => {
     expect(opts.command).toBeUndefined();
   });
 
+  test("run cs --root -s second-2 -e A=1 --unset-env DISABLE_TELEMETRY → env overrides", async () => {
+    const [agent, opts] = await parse(
+      "run",
+      "cs",
+      "--root",
+      "-s",
+      "second-2",
+      "-e",
+      "A=1",
+      "--env",
+      "B=",
+      "--unset-env",
+      "DISABLE_TELEMETRY"
+    );
+    expect(agent).toBe("cs");
+    expect(opts.session).toBe("second-2");
+    expect(opts.asRoot).toBe(true);
+    expect(opts.env).toEqual(["A=1", "B="]);
+    expect(opts.unsetEnv).toEqual(["DISABLE_TELEMETRY"]);
+    expect(opts.command).toBeUndefined();
+  });
+
   test("run cs -s second-2 -d -p 3000 npm test --watch", async () => {
     const [agent, opts] = await parse(
       "run",
@@ -177,5 +200,28 @@ describe("run option parsing after the agent name", () => {
     expect(opts.detach).toBe(true);
     expect(opts.port).toEqual(["3000"]);
     expect(opts.command).toEqual(["npm", "test", "--watch"]);
+  });
+});
+
+describe("--env / --unset-env values", () => {
+  test("parses KEY=VALUE pairs; the value may hold '=' or be empty; a later KEY wins", () => {
+    expect(parseEnvOption(["A=1", "URL=a=b", "EMPTY=", "A=2"])).toEqual({
+      A: "2",
+      URL: "a=b",
+      EMPTY: "",
+    });
+    expect(parseEnvOption(undefined)).toEqual({});
+  });
+
+  test("rejects a value without KEY= or with an invalid name", () => {
+    expect(() => parseEnvOption(["NOEQUALS"])).toThrow("--env expects KEY=VALUE");
+    expect(() => parseEnvOption(["=x"])).toThrow("--env expects KEY=VALUE");
+    expect(() => parseEnvOption(["1A=x"])).toThrow("--env expects KEY=VALUE");
+  });
+
+  test("--unset-env takes variable names only", () => {
+    expect(parseUnsetEnvOption(["DISABLE_TELEMETRY"])).toEqual(["DISABLE_TELEMETRY"]);
+    expect(parseUnsetEnvOption(undefined)).toEqual([]);
+    expect(() => parseUnsetEnvOption(["A=1"])).toThrow("--unset-env expects a variable name");
   });
 });
