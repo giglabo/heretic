@@ -4,7 +4,7 @@ VibeCoder Heretic CLI — manages AI agent profiles, Docker containers, project 
 
 ## Requirements
 
-- [Bun](https://bun.sh/) >= 1.2.0
+- [Bun](https://bun.sh/) >= 1.4.5 (1.3.6 builds macOS binaries with an invalid signature: `Killed: 9`)
 - [Docker](https://www.docker.com/) (for running agents)
 
 ## Installation
